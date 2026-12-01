@@ -231,7 +231,7 @@ void PairKeyboardStrip::paint(juce::Graphics& g)
         {
             g.setColour(theme.ink);
             g.setFont(makeUIFont(9.0f, k.groupIdx == selGrp));
-            g.drawText(k.isRight ? "R" : "L", k.rect.removeFromBottom(14.0f), juce::Justification::centred);
+            g.drawText(k.isRight ? "R" : "L", k.rect.withTrimmedTop(k.rect.getHeight() - 14.0f), juce::Justification::centred);
         }
     }
 

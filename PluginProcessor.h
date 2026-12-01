@@ -143,7 +143,7 @@ private:
     void triggerGroupVoices(int groupIdx, bool rightHand, float velocity, int onlySlot = -1);
     void updateGlobalDspFilters();
 
-    juce::XmlElement* createStateXml() const;
+    juce::XmlElement* createStateXml();
     void applyStateXml(const juce::XmlElement& xml);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(EnsembleXAudioProcessor)

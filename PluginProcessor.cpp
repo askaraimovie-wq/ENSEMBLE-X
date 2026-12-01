@@ -972,7 +972,7 @@ void EnsembleXAudioProcessor::loadFactoryPreset(int presetIndex)
     currentPresetName = getFactoryPresetName(presetIndex);
 }
 
-juce::XmlElement* EnsembleXAudioProcessor::createStateXml() const
+juce::XmlElement* EnsembleXAudioProcessor::createStateXml()
 {
     auto* root = new juce::XmlElement("EnsembleXState");
     root->setAttribute("version", "1.0.0");
