@@ -34,7 +34,6 @@ private:
     EnsembleTheme theme = getEnsembleThemes()[0];
 };
 
-// Crisp Vector Gear Icon Button for Top-Right Settings
 // Floating Settings Popover Card (renders cleanly ON TOP of all page controls)
 class SettingsPopoverPanel : public juce::Component
 {
@@ -62,13 +61,12 @@ private:
     EnsembleTheme theme = getEnsembleThemes()[0];
 };
 
-// Interactive Animated 3-Octave (FL C4-C6, A# & B Empty) + 10 Red FX White Keys Keyboard
 class AnimatedEnsembleKeyboard : public juce::Component
 {
 public:
     explicit AnimatedEnsembleKeyboard(EnsembleXAudioProcessor& p);
     void setTheme(const EnsembleTheme& t) { theme = t; repaint(); }
-    void tickAnimation(); // Called at 30 Hz for silky-smooth press bounce!
+    void tickAnimation();
     void paint(juce::Graphics& g) override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
@@ -83,8 +81,8 @@ private:
     struct KeyInfo
     {
         int note = 0;
-        int groupIdx = -1; // 0..14 Drum Groups, 15 = FX Bank, -1 = Empty/Unmapped
-        int fxIdx = -1;    // 0..9 for Red FX Keys
+        int groupIdx = -1;
+        int fxIdx = -1;
         bool isRight = false;
         bool isBlack = false;
         juce::Rectangle<float> rect;
@@ -92,7 +90,7 @@ private:
         juce::String octaveTag;
     };
     std::vector<KeyInfo> keys;
-    std::array<float, 128> animDepth {}; // 0.0 (up) .. 1.0 (pressed down!)
+    std::array<float, 128> animDepth {};
     int mouseHeldNote = -1;
 
     void rebuildKeyLayout();
@@ -100,7 +98,6 @@ private:
     int findNoteAt(juce::Point<float> pt, int& outGroup) const;
 };
 
-// Clean Windows-Explorer-Style Visual List with Folder / Audio File Icons
 class ExplorerListBox : public juce::ListBox, public juce::ListBoxModel
 {
 public:
@@ -109,7 +106,7 @@ public:
     explicit ExplorerListBox(IconMode m) : mode(m)
     {
         setModel(this);
-        setRowHeight(24);
+        setRowHeight(23);
     }
 
     void setTheme(const EnsembleTheme& t) { theme = t; repaint(); }
@@ -136,6 +133,7 @@ private:
 };
 
 class EnsembleXAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                      public juce::FileDragAndDropTarget,
                                       private juce::Timer
 {
 public:
@@ -145,6 +143,12 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
 
+    // Direct Drag & Drop of WAVs / Folders from Windows Explorer or FL Studio Browser!
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void fileDragEnter(const juce::StringArray&, int, int) override;
+    void fileDragExit(const juce::StringArray&) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
+
 private:
     static constexpr int kBaseW = 812;
     static constexpr int kBaseH = 600;
@@ -152,6 +156,7 @@ private:
     EnsembleXAudioProcessor& proc;
     EnsembleLookAndFeel lnf;
     juce::Component rootCanvas;
+    bool isDragHovering = false;
 
     // --- Header ---
     juce::TextButton tabGlobalBtn { "GLOBAL" };
@@ -160,10 +165,10 @@ private:
     juce::Label telemetryLabel;
     GearIconButton settingsGearBtn;
 
-    int currentPage = 0; // 0=GLOBAL, 1=GROUPS, 2=SOURCE
+    int currentPage = 0;
     bool settingsOpen = false;
 
-    // --- Floating Settings Popover (Themes + 25%/50%/100% Scale) ---
+    // --- Floating Settings Popover ---
     SettingsPopoverPanel settingsPopover;
     juce::Label settingsTitleLbl { {}, "SETTINGS" };
     juce::Label settingsThemeLbl { {}, "THEMES" };
@@ -184,7 +189,7 @@ private:
     juce::ComboBox globalPresetBox;
     std::vector<juce::File> listedPresetFiles;
 
-    // EQ DNA
+    // 10 EQ DNA Tone Presets
     juce::ToggleButton eqOnBtn { "" };
     juce::ComboBox eqModeBox;
     juce::Slider eqMixSlider, driveSlider, widthSlider, velVolSlider;
@@ -196,7 +201,7 @@ private:
     std::array<juce::TextButton, 4> micSoloBtns;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4> micAtts;
 
-    // Reverb
+    // 10 Drum Reverb Presets
     juce::ToggleButton revOnBtn { "" };
     juce::ComboBox revModeBox;
     juce::Slider revMixSlider, revPreSlider, revSizeSlider, revFilterSlider;
@@ -227,42 +232,44 @@ private:
     juce::TextButton grpPasteBtn { "PASTE" };
     juce::ToggleButton selectViaMidiBtn { "SELECT VIA MIDI" };
 
-    // Filter & Env
     juce::ToggleButton grpFilterBtn { "" };
     juce::ToggleButton grpEnvBtn    { "" };
     juce::Slider grpCutSlider, grpResSlider, grpShelfSlider, grpAttSlider, grpRelSlider;
 
-    // Center Big 3 + UNITY On/Off Dot + 4 Mic Offsets
     juce::ToggleButton grpUnityOnBtn { "" };
     juce::Slider grpPitchSlider, grpUnitySlider, grpVolSlider;
     std::array<juce::Slider, 4> grpMicOffSliders;
 
-    // Drum Group Creator
     juce::ComboBox createNumBox, createSizeBox, createPitchBox, createPanBox;
     juce::TextButton createGroupDiceBtn { "CREATE GROUP" };
 
-    // --- PAGE 3: SOURCE (Explorer + Creator Preset Manager + Realism) ---
+    // --- PAGE 3: SOURCE (Custom Save Folder + Auto-Sort Drag & Drop Explorer + Preset Manager) ---
+    juce::TextButton chooseDataFolderBtn { "CHOOSE SAVE FOLDER" };
+    juce::TextButton openDataFolderBtn   { "OPEN FOLDER" };
+    juce::Label dataFolderPathLabel;
+
     ExplorerListBox packListBox     { ExplorerListBox::IconMode::Folder };
     ExplorerListBox categoryListBox { ExplorerListBox::IconMode::Folder };
     ExplorerListBox sampleListBox   { ExplorerListBox::IconMode::AudioFile };
 
     juce::TextButton addPackBtn    { "+ ADD PACK" };
     juce::TextButton deletePackBtn { "DELETE" };
-    juce::TextButton linkCatBtn    { "LINK FOLDER" };
+    juce::ComboBox retagSampleBox;
     juce::TextButton rescanBtn     { "RESCAN" };
 
     int selectedExplorerPackIdx = -1;
     int selectedExplorerCatIdx = 0; // 0=BIG, 1=MED, 2=SMALL, 3=HIGH, 4=IMPACTS/FX
+    int selectedExplorerSampleIdx = -1;
     std::vector<EnsembleX::SampleEntry> currentExplorerSamples;
 
-    // Creator Preset Manager (SOURCE only)
+    // Creator Preset Manager
     juce::TextEditor presetNameEditor;
     juce::ComboBox presetTargetPackBox;
     juce::TextButton savePresetBtn      { "SAVE PRESET" };
     juce::TextButton overwritePresetBtn { "OVERWRITE" };
     juce::TextButton deletePresetBtn    { "DELETE" };
 
-    // Realism Calibration
+    // Realism Knobs
     juce::Slider rrPitchSlider, rrToneSlider, humanMsSlider, randVolSlider, startOffSlider, velToneSlider;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
@@ -277,6 +284,7 @@ private:
     void refreshPackDropdowns();
     void refreshGlobalPresetDropdown();
     void refreshExplorerUI();
+    void refreshDataFolderLabel();
     void refreshSlotComboChoices();
     void refreshGroupsPageFromState();
     void timerCallback() override;

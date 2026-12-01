@@ -19,6 +19,7 @@ EnsembleXAudioProcessor::EnsembleXAudioProcessor()
     }
 
     formatManager.registerBasicFormats();
+    loadBootstrapDataFolderPath();
     loadPackConfigFromDisk();
     rescanAllPacks();
 
@@ -47,7 +48,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout EnsembleXAudioProcessor::cre
     p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"revMix", 1},      "Reverb Mix",    0.0f, 1.0f, 0.25f));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"revPreDelay", 1}, "Pre Delay",     0.0f, 120.0f, 22.0f));
     p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"revSize", 1},     "Reverb Size",   0.0f, 1.0f, 0.58f));
-    p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"revFilter", 1},   "Reverb Filter", 0.0f, 1.0f, 0.45f));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"revFilter", 1},   "Reverb Filter", 0.0f, 1.0f, 0.48f));
 
     p.push_back(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"masterOut", 1}, "Master Output", 0.0f, 1.5f, 0.92f));
 
@@ -73,14 +74,18 @@ void EnsembleXAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerB
     farMicLP.reset();
     farMicHP.reset();
     eqDnaLow.reset();
+    eqDnaMid.reset();
     eqDnaHigh.reset();
+    eqDnaHP.reset();
+    eqDnaLP.reset();
+    masterRevHP.reset();
 
     closePunchEQ.setPeakEQ(140.0f, 0.9f, 2.2f, static_cast<float>(currentSampleRate));
     midMicLP.setLowPass(8800.0f, 0.7f, static_cast<float>(currentSampleRate));
     farMicLP.setLowPass(5200.0f, 0.7f, static_cast<float>(currentSampleRate));
     farMicHP.setHighPass(130.0f, 0.7f, static_cast<float>(currentSampleRate));
 
-    updateGlobalDspFilters();
+    updateGlobalDspFilters(true);
 
     for (auto& v : voices)
         v.active = false;
@@ -94,35 +99,27 @@ void EnsembleXAudioProcessor::releaseResources()
     masterReverb.clear();
 }
 
-void EnsembleXAudioProcessor::updateGlobalDspFilters()
+void EnsembleXAudioProcessor::updateGlobalDspFilters(bool force)
 {
     const float sr = static_cast<float>(currentSampleRate);
-    switch (eqDnaMode.load())
+    const int eqIdx = juce::jlimit(0, kNumEqDnaPresets - 1, eqDnaMode.load());
+    if (force || eqIdx != lastAppliedEqMode)
     {
-        case 0: // CINEMATIC
-            eqDnaLow.setPeakEQ(85.0f, 0.8f, 3.2f, sr);
-            eqDnaHigh.setHighShelf(4500.0f, 2.4f, sr);
-            break;
-        case 1: // TAIKO PUNCH
-            eqDnaLow.setPeakEQ(65.0f, 0.9f, 4.5f, sr);
-            eqDnaHigh.setHighShelf(3200.0f, 1.5f, sr);
-            break;
-        case 2: // WORLD CRISP
-            eqDnaLow.setPeakEQ(130.0f, 0.8f, 1.5f, sr);
-            eqDnaHigh.setHighShelf(5500.0f, 3.8f, sr);
-            break;
-        case 3: // DARK DRAMA
-            eqDnaLow.setPeakEQ(75.0f, 0.7f, 3.8f, sr);
-            eqDnaHigh.setHighShelf(3800.0f, -3.5f, sr);
-            break;
-        case 4: // FOLK RAW
-            eqDnaLow.setPeakEQ(160.0f, 1.0f, 2.6f, sr);
-            eqDnaHigh.setHighShelf(4200.0f, 2.0f, sr);
-            break;
-        default: // BRIGHT AIR
-            eqDnaLow.setPeakEQ(100.0f, 0.8f, 0.8f, sr);
-            eqDnaHigh.setHighShelf(6800.0f, 4.5f, sr);
-            break;
+        lastAppliedEqMode = eqIdx;
+        const auto& spec = getEqDnaPresets()[static_cast<size_t>(eqIdx)];
+        eqDnaLow.setPeakEQ(spec.lowFreq, spec.lowQ, spec.lowDb, sr);
+        eqDnaMid.setPeakEQ(spec.midFreq, spec.midQ, spec.midDb, sr);
+        eqDnaHigh.setHighShelf(spec.highFreq, spec.highDb, sr);
+        if (spec.useHpFilter) eqDnaHP.setHighPass(spec.hpFreq, 0.707f, sr);
+        if (spec.useLpFilter) eqDnaLP.setLowPass(spec.lpFreq, 0.707f, sr);
+    }
+
+    const int revIdx = juce::jlimit(0, kNumReverbPresets - 1, reverbMode.load());
+    if (force || revIdx != lastAppliedRevMode)
+    {
+        lastAppliedRevMode = revIdx;
+        const auto& rSpec = getReverbPresets()[static_cast<size_t>(revIdx)];
+        masterRevHP.setHighPass(rSpec.lowCutHz, 0.707f, sr);
     }
 }
 
@@ -210,22 +207,18 @@ void EnsembleXAudioProcessor::spawnSingleVoice(int groupIdx, const DrumGroup& gr
     const float velVolAmt = apvts.getRawParameterValue("velVol")->load();
     const float effectiveVel = (1.0f - velVolAmt) + velVolAmt * juce::jlimit(0.05f, 1.0f, velocity);
 
-    // 1. Auto Left/Right Hand + Fake Round-Robin Micro-Pitch + UNITY Detune
     const float handCents = rightHand ? 7.0f : -7.0f;
     const float rrCents = (dspRng.nextFloat() * 2.0f - 1.0f) * realism.fakeRRPitchCents;
     const float totalSemi = grp.groupPitch + sl.tuneSemi + (handCents + rrCents + extraDetuneCents) * 0.01f;
     const double srRatio = v.sample->sampleRate / currentSampleRate;
     v.pitchRatio = srRatio * std::pow(2.0, static_cast<double>(totalSemi) / 12.0);
 
-    // 2. Sample Start Offset
     const float offsetMs = (rightHand ? 0.4f : 0.0f) + dspRng.nextFloat() * realism.startOffsetMs * (1.15f - velocity * 0.6f);
     v.readPos = juce::jlimit(0.0, static_cast<double>(std::max(0, v.sample->buffer.getNumSamples() - 64)),
                              static_cast<double>(offsetMs * 0.001) * v.sample->sampleRate);
 
-    // 3. Delay (UNITY Ensemble Flam + Humanize Front/Back Timing)
     v.delaySamplesRemaining = std::max(0, static_cast<int>(extraDelayMs * 0.001 * currentSampleRate));
 
-    // 4. Random Volume & Pan
     const float randDb = (dspRng.nextFloat() * 2.0f - 1.0f) * realism.randomVolDb;
     const float randGain = std::pow(10.0f, randDb / 20.0f);
     const float baseGain = grp.groupVolume * sl.volume * effectiveVel * layerNorm * randGain * extraGainScale;
@@ -236,13 +229,11 @@ void EnsembleXAudioProcessor::spawnSingleVoice(int groupIdx, const DrumGroup& gr
     v.gainL = baseGain * std::cos(panAngle) * 1.414f;
     v.gainR = baseGain * std::sin(panAngle) * 1.414f;
 
-    // 5. Per-Group Virtual Mic Offsets
     v.micCloseSend = grp.micClose;
     v.micMidSend   = grp.micMid;
     v.micFarSend   = grp.micFar;
     v.micRoomSend  = grp.micRoom;
 
-    // 6. Envelope (Attack / Release)
     const float attMs = grp.envOn ? std::max(0.2f, grp.attackMs) : 0.2f;
     v.attackSamples = std::max(1, static_cast<int>(attMs * 0.001 * currentSampleRate));
     v.attackInc = 1.0f / static_cast<float>(v.attackSamples);
@@ -260,7 +251,6 @@ void EnsembleXAudioProcessor::spawnSingleVoice(int groupIdx, const DrumGroup& gr
         v.releaseDecay = 1.0f;
     }
 
-    // 7. Fake Velocity Tone + Anti-Machine-Gun Fake RR Micro-EQ
     const float srF = static_cast<float>(currentSampleRate);
     v.toneLP.reset();
     v.rrBell.reset();
@@ -319,14 +309,9 @@ void EnsembleXAudioProcessor::triggerDrumGroupVoices(int groupIdx, bool rightHan
     if (activeSlots.empty()) return;
 
     const float layerNorm = 1.0f / std::sqrt(static_cast<float>(activeSlots.size()));
-
-    // REAL WORKING UNITY ENSEMBLE ENGINE!
-    // unity = 1.0 -> Tight laser-locked hit (0 ms spread)
-    // unity = 0.0 -> Huge live multi-player ensemble flam (up to 110 ms spread + pitch & stereo bloom!)
     const float looseness = (grp.unityOn && onlySlot < 0) ? (1.0f - juce::jlimit(0.0f, 1.0f, grp.unity)) : 0.0f;
-    const float maxUnitySpreadMs = looseness * 110.0f; // Clearly audible 0..110ms flam!
+    const float maxUnitySpreadMs = looseness * 110.0f;
 
-    // Even if only 1-2 slots are loaded, UNITY < 0.85 spawns subtle virtual ensemble players so you ALWAYS hear UNITY working!
     const int virtualExtraPlayers = (onlySlot < 0 && grp.unityOn && looseness > 0.12f && activeSlots.size() < 4)
                                         ? static_cast<int>(std::round(looseness * 3.0f))
                                         : 0;
@@ -343,24 +328,19 @@ void EnsembleXAudioProcessor::triggerDrumGroupVoices(int groupIdx, bool rightHan
         if (onlySlot < 0)
         {
             if (idx == 0)
-            {
-                // Anchor hit stays near beat with tiny humanize
                 delayMs = dspRng.nextFloat() * realism.humanizeMs * 0.5f;
-            }
             else
             {
-                // Subsequent layers fan out across the UNITY flam window!
                 const float frac = static_cast<float>(idx) / static_cast<float>(std::max<size_t>(1, activeSlots.size() - 1));
                 const float jitter = (0.35f + 0.65f * dspRng.nextFloat());
                 delayMs = maxUnitySpreadMs * (0.25f + 0.75f * frac) * jitter + dspRng.nextFloat() * realism.humanizeMs;
-                unityDetune = (dspRng.nextFloat() * 2.0f - 1.0f) * looseness * 26.0f; // up to +-26 cents ensemble richness
+                unityDetune = (dspRng.nextFloat() * 2.0f - 1.0f) * looseness * 26.0f;
                 unityPan    = (dspRng.nextFloat() * 2.0f - 1.0f) * looseness * 0.45f;
             }
         }
 
         spawnSingleVoice(groupIdx, grp, sl, rightHand, velocity, layerNorm, delayMs, unityDetune, unityPan, 1.0f);
 
-        // Spawn virtual ensemble sub-players if user loaded only 1-3 hits and lowered UNITY
         for (int vp = 0; vp < virtualExtraPlayers; ++vp)
         {
             const float vpDelay = 12.0f + (static_cast<float>(vp + 1) / static_cast<float>(virtualExtraPlayers + 1)) * maxUnitySpreadMs * (0.65f + 0.55f * dspRng.nextFloat());
@@ -391,7 +371,6 @@ void EnsembleXAudioProcessor::handleMidiNoteOnInternal(int note, float vel)
         keyPressPulse[static_cast<size_t>(note)].store(1.0f);
     }
 
-    // Check 15 Drum Groups (FL C4..A6)
     const auto& pairs = getGroupKeyPairs();
     for (int g = 0; g < kNumDrumGroups; ++g)
     {
@@ -405,7 +384,6 @@ void EnsembleXAudioProcessor::handleMidiNoteOnInternal(int note, float vel)
         }
     }
 
-    // Check 10 Red FX Keys (FL C7..E8 white keys)
     const auto& fxDefs = getFXKeyDefs();
     for (int f = 0; f < kNumFXKeys; ++f)
     {
@@ -431,7 +409,6 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     auto* outL = buffer.getWritePointer(0);
     auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : outL;
 
-    // 1. Drain UI triggers + Process incoming MIDI
     {
         const juce::ScopedTryLock sl(stateLock);
         if (sl.isLocked())
@@ -475,7 +452,7 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
         }
     }
 
-    // Ultra-Low-CPU Fast Idle Bypass: if NO voices are active AND no audio loaded, skip heavy DSP!
+    // Ultra-Low-CPU Idle Bypass
     bool anyActiveVoice = false;
     for (int i = 0; i < kMaxVoices; ++i)
         if (voices[static_cast<size_t>(i)].active) { anyActiveVoice = true; break; }
@@ -487,7 +464,6 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
         return;
     }
 
-    // Read global parameters once per block
     const float gClose = apvts.getRawParameterValue("micClose")->load();
     const float gMid   = apvts.getRawParameterValue("micMid")->load();
     const float gFar   = apvts.getRawParameterValue("micFar")->load();
@@ -516,26 +492,19 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     const float revFilter  = apvts.getRawParameterValue("revFilter")->load();
     const float masterGain = apvts.getRawParameterValue("masterOut")->load();
 
-    updateGlobalDspFilters();
+    updateGlobalDspFilters(false);
+
+    const auto& eqSpec  = getEqDnaPresets()[static_cast<size_t>(juce::jlimit(0, kNumEqDnaPresets - 1, eqDnaMode.load()))];
+    const auto& revSpec = getReverbPresets()[static_cast<size_t>(juce::jlimit(0, kNumReverbPresets - 1, reverbMode.load()))];
 
     const int midDelayL = static_cast<int>(0.0075 * currentSampleRate);
     const int midDelayR = static_cast<int>(0.0092 * currentSampleRate);
     const int farDelayL = static_cast<int>(0.0205 * currentSampleRate);
     const int farDelayR = static_cast<int>(0.0245 * currentSampleRate);
 
-    float modeSizeScale = 1.0f;
-    float modeDampOffset = 0.0f;
-    switch (reverbMode.load())
-    {
-        case 0: modeSizeScale = 1.00f; modeDampOffset = 0.00f; break;
-        case 1: modeSizeScale = 1.15f; modeDampOffset = 0.12f; break;
-        case 2: modeSizeScale = 0.62f; modeDampOffset = 0.25f; break;
-        case 3: modeSizeScale = 1.25f; modeDampOffset = 0.05f; break;
-        case 4: modeSizeScale = 0.85f; modeDampOffset = 0.35f; break;
-        default: modeSizeScale = 0.45f; modeDampOffset = 0.15f; break;
-    }
-    const float effRevSize = juce::jlimit(0.05f, 0.98f, revSize * modeSizeScale);
-    const float effRevDamp = juce::jlimit(0.05f, 0.88f, (1.0f - revFilter) * 0.7f + modeDampOffset);
+    const float effRevSize   = juce::jlimit(0.05f, 0.98f, revSize * revSpec.sizeScale);
+    const float effRevDamp   = juce::jlimit(0.04f, 0.88f, (1.0f - revFilter) * 0.68f + revSpec.dampOffset);
+    const float effRevPreMs  = juce::jlimit(1.0f, 220.0f, revPreMs * revSpec.preDelayScale);
 
     int activeCount = 0;
 
@@ -625,20 +594,26 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
         farMicLP.processStereo(fL, fR);
 
         float rL = 0.0f, rR = 0.0f;
-        roomMicReverb.processStereo(busRoomL, busRoomR, 0.52f, 0.35f, 34.0f, rL, rR);
+        roomMicReverb.processStereo(busRoomL, busRoomR, 0.52f, 0.35f, 34.0f, 1.10f, rL, rR);
 
         float mixL = busCloseL * closeGain + mL * midGain * 0.85f + fL * farGain * 0.78f + rL * roomGain * 0.95f;
         float mixR = busCloseR * closeGain + mR * midGain * 0.85f + fR * farGain * 0.78f + rR * roomGain * 0.95f;
 
+        // 10 EQ DNA 3-Band Multi-Curve (Parallel MIX)
         if (eqMixAmt > 0.001f)
         {
             float eqL = mixL, eqR = mixR;
+            if (eqSpec.useHpFilter) eqDnaHP.processStereo(eqL, eqR);
             eqDnaLow.processStereo(eqL, eqR);
+            eqDnaMid.processStereo(eqL, eqR);
             eqDnaHigh.processStereo(eqL, eqR);
+            if (eqSpec.useLpFilter) eqDnaLP.processStereo(eqL, eqR);
+
             mixL = mixL * (1.0f - eqMixAmt) + eqL * eqMixAmt;
             mixR = mixR * (1.0f - eqMixAmt) + eqR * eqMixAmt;
         }
 
+        // Analog Drive
         if (driveAmt > 0.005f)
         {
             const float drv = 1.0f + driveAmt * 3.8f;
@@ -647,17 +622,20 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             mixR = std::tanh(mixR * drv) * comp;
         }
 
+        // Clean Stereo Width Enhancer
         const float mid  = 0.5f * (mixL + mixR);
         const float side = 0.5f * (mixL - mixR) * widthAmt;
         mixL = mid + side;
         mixR = mid - side;
 
+        // 10 Drum Reverb Bus
         if (revMixAmt > 0.001f)
         {
             float rvL = 0.0f, rvR = 0.0f;
-            masterReverb.processStereo(mixL, mixR, effRevSize, effRevDamp, revPreMs, rvL, rvR);
-            mixL = mixL * (1.0f - revMixAmt * 0.35f) + rvL * revMixAmt * 1.15f;
-            mixR = mixR * (1.0f - revMixAmt * 0.35f) + rvR * revMixAmt * 1.15f;
+            masterReverb.processStereo(mixL, mixR, effRevSize, effRevDamp, effRevPreMs, revSpec.stereoSpread, rvL, rvR);
+            masterRevHP.processStereo(rvL, rvR);
+            mixL = mixL * (1.0f - revMixAmt * 0.35f) + rvL * revMixAmt * revSpec.wetGain;
+            mixR = mixR * (1.0f - revMixAmt * 0.35f) + rvR * revMixAmt * revSpec.wetGain;
         }
 
         outL[n] = std::tanh(mixL * masterGain);
@@ -674,7 +652,84 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
 }
 
 // =========================================================================
-// Dynamic Pack & Visual Explorer Management
+// Custom User Data Folder Management (Choose Any Drive / Folder!)
+// =========================================================================
+
+juce::File EnsembleXAudioProcessor::getBootstrapPointerFile() const
+{
+    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                   .getChildFile("NoiseMu6ixStudio");
+    dir.createDirectory();
+    return dir.getChildFile("EnsembleX_data_path.xml");
+}
+
+void EnsembleXAudioProcessor::loadBootstrapDataFolderPath()
+{
+    auto ptrFile = getBootstrapPointerFile();
+    if (ptrFile.existsAsFile())
+    {
+        if (auto xml = juce::XmlDocument::parse(ptrFile))
+        {
+            juce::File f(xml->getStringAttribute("dataFolder"));
+            if (f != juce::File())
+                customDataFolder = f;
+        }
+    }
+    if (customDataFolder == juce::File())
+    {
+        // Friendly visible default: Documents/ENSEMBLE_X_DATA
+        customDataFolder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                               .getChildFile("ENSEMBLE_X_DATA");
+    }
+    customDataFolder.createDirectory();
+}
+
+void EnsembleXAudioProcessor::saveBootstrapDataFolderPath()
+{
+    juce::XmlElement xml("EnsembleXDataPath");
+    xml.setAttribute("dataFolder", customDataFolder.getFullPathName());
+    xml.writeTo(getBootstrapPointerFile());
+}
+
+juce::File EnsembleXAudioProcessor::getActiveDataFolder() const
+{
+    juce::File f = customDataFolder;
+    if (f == juce::File())
+        f = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("ENSEMBLE_X_DATA");
+    f.createDirectory();
+    return f;
+}
+
+void EnsembleXAudioProcessor::setCustomDataFolder(const juce::File& newFolder)
+{
+    if (newFolder == juce::File()) return;
+    newFolder.createDirectory();
+    customDataFolder = newFolder;
+    saveBootstrapDataFolderPath();
+
+    // If new folder already has packs.xml, load it; otherwise save current packs into new folder!
+    auto packsFile = customDataFolder.getChildFile("packs.xml");
+    if (packsFile.existsAsFile())
+    {
+        loadPackConfigFromDisk();
+        rescanAllPacks();
+    }
+    else
+    {
+        savePackConfigToDisk();
+    }
+    getPresetsRootDirectory(); // Ensure Presets/ subfolder exists immediately
+}
+
+void EnsembleXAudioProcessor::openDataFolderInExplorer() const
+{
+    auto dir = getActiveDataFolder();
+    dir.createDirectory();
+    dir.revealToUser();
+}
+
+// =========================================================================
+// Simplified Pack + Auto-Frequency Sort + Direct Drag & Drop
 // =========================================================================
 
 bool EnsembleXAudioProcessor::addUserPackFromFolder(const juce::File& folder)
@@ -685,7 +740,6 @@ bool EnsembleXAudioProcessor::addUserPackFromFolder(const juce::File& folder)
     juce::String baseName = folder.getFileName().toUpperCase();
     if (baseName.isEmpty()) baseName = "NEW PACK";
 
-    // Avoid duplicate names
     for (const auto& pk : userPacks)
         if (pk.name.equalsIgnoreCase(baseName))
             return false;
@@ -693,25 +747,6 @@ bool EnsembleXAudioProcessor::addUserPackFromFolder(const juce::File& folder)
     UserPack pk;
     pk.name = baseName;
     pk.rootFolder = folder;
-
-    // Auto-detect subfolders if they exist (Big / Medium / Small / High / Impacts)
-    juce::Array<juce::File> subDirs;
-    folder.findChildFiles(subDirs, juce::File::findDirectories, false);
-    for (const auto& sd : subDirs)
-    {
-        const juce::String ln = sd.getFileName().toLowerCase();
-        if (ln.contains("big") || ln.contains("large") || ln.contains("low"))
-            pk.categoryFolders[0] = sd;
-        else if (ln.contains("med") || ln.contains("mid"))
-            pk.categoryFolders[1] = sd;
-        else if (ln.contains("small") || ln.contains("sml") || ln.contains("snare"))
-            pk.categoryFolders[2] = sd;
-        else if (ln.contains("high") || ln.contains("hat") || ln.contains("shaker"))
-            pk.categoryFolders[3] = sd;
-        else if (ln.contains("impact") || ln.contains("riser") || ln.contains("fx"))
-            pk.categoryFolders[4] = sd;
-    }
-
     userPacks.push_back(pk);
     savePackConfigToDisk();
     rescanAllPacks();
@@ -732,61 +767,132 @@ void EnsembleXAudioProcessor::deleteUserPack(int packIndex)
     rescanAllPacks();
 }
 
-void EnsembleXAudioProcessor::linkCategoryFolderToPack(int packIndex, SizeCategory cat, const juce::File& folder)
+int EnsembleXAudioProcessor::handleDroppedFilesOrFolders(const juce::StringArray& paths, int targetPackIdx, SizeCategory targetCat)
 {
     const juce::ScopedLock sl(stateLock);
-    if (packIndex < 0 || packIndex >= static_cast<int>(userPacks.size())) return;
-    const int cIdx = static_cast<int>(cat);
-    if (cIdx < 0 || cIdx >= 5) return;
+    int addedCount = 0;
 
-    userPacks[static_cast<size_t>(packIndex)].categoryFolders[static_cast<size_t>(cIdx)] = folder;
-    savePackConfigToDisk();
-    rescanAllPacks();
+    for (const auto& path : paths)
+    {
+        juce::File f(path);
+        if (f.isDirectory())
+        {
+            // Dropping a folder adds it directly as a new Auto-Sorted Pack!
+            juce::String baseName = f.getFileName().toUpperCase();
+            bool exists = false;
+            for (const auto& pk : userPacks)
+                if (pk.name.equalsIgnoreCase(baseName)) { exists = true; break; }
+            if (!exists)
+            {
+                UserPack pk;
+                pk.name = baseName.isNotEmpty() ? baseName : "DROPPED PACK";
+                pk.rootFolder = f;
+                userPacks.push_back(pk);
+                ++addedCount;
+            }
+        }
+        else if (f.existsAsFile())
+        {
+            const juce::String ext = f.getFileExtension().toLowerCase();
+            if (ext == ".wav" || ext == ".aif" || ext == ".aiff" || ext == ".flac" || ext == ".ogg" || ext == ".mp3")
+            {
+                // Ensure there is at least one pack to drop loose files into
+                if (userPacks.empty())
+                {
+                    UserPack pk;
+                    pk.name = "MY DROPPED KIT";
+                    userPacks.push_back(pk);
+                    targetPackIdx = 0;
+                }
+                const int pIdx = juce::jlimit(0, static_cast<int>(userPacks.size()) - 1, targetPackIdx < 0 ? 0 : targetPackIdx);
+                auto& pk = userPacks[static_cast<size_t>(pIdx)];
+
+                bool dup = false;
+                for (const auto& ef : pk.extraFiles)
+                    if (ef.file == f) { dup = true; break; }
+
+                if (!dup)
+                {
+                    // If user dropped specifically while viewing IMPACTS/FX, assign FX; otherwise Auto-Sort!
+                    SizeCategory catToUse = (targetCat == SizeCategory::ImpactsFX) ? SizeCategory::ImpactsFX : SizeCategory::Any;
+                    pk.extraFiles.push_back({ f, catToUse });
+                    ++addedCount;
+                }
+            }
+        }
+    }
+
+    if (addedCount > 0)
+    {
+        savePackConfigToDisk();
+        rescanAllPacks();
+    }
+    return addedCount;
 }
 
-void EnsembleXAudioProcessor::scanFolderIntoCatalog(const juce::File& dir, const juce::String& packName, SizeCategory forcedSize)
+void EnsembleXAudioProcessor::retagSampleCategory(const juce::String& sampleId, SizeCategory newCat)
+{
+    const juce::ScopedLock sl(stateLock);
+    autoTagCache[sampleId] = newCat;
+    for (auto& e : libraryCatalog)
+    {
+        if (e.id == sampleId)
+        {
+            e.size = newCat;
+            e.autoDetected = false;
+        }
+    }
+    for (auto& g : groups)
+        for (auto& s : g.slots)
+            if (s.sampleId == sampleId)
+                s.size = newCat;
+    savePackConfigToDisk();
+}
+
+void EnsembleXAudioProcessor::addSingleFileToCatalog(const juce::File& f, const juce::String& packName, SizeCategory forcedSize)
+{
+    if (!f.existsAsFile()) return;
+    const juce::String fPath = f.getFullPathName();
+    for (const auto& ex : libraryCatalog)
+        if (ex.id == fPath) return;
+
+    SizeCategory sz = forcedSize;
+    bool isAuto = false;
+    if (sz == SizeCategory::Any)
+    {
+        auto it = autoTagCache.find(fPath);
+        if (it != autoTagCache.end())
+        {
+            sz = it->second;
+            isAuto = false;
+        }
+        else
+        {
+            sz = classifyAudioSampleFast(formatManager, f);
+            autoTagCache[fPath] = sz;
+            isAuto = true;
+        }
+    }
+
+    SampleEntry e;
+    e.id = fPath;
+    e.displayName = f.getFileNameWithoutExtension();
+    e.file = f;
+    e.packName = packName;
+    e.size = sz;
+    e.autoDetected = isAuto;
+    libraryCatalog.push_back(e);
+}
+
+void EnsembleXAudioProcessor::scanFolderIntoCatalog(const juce::File& dir, const juce::String& packName)
 {
     if (!dir.isDirectory()) return;
-
     juce::Array<juce::File> files;
     dir.findChildFiles(files, juce::File::findFiles, true, "*.wav;*.WAV;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
     files.sort();
 
     for (const auto& f : files)
-    {
-        // Prevent duplicate paths
-        const juce::String fPath = f.getFullPathName();
-        bool exists = false;
-        for (const auto& ex : libraryCatalog)
-            if (ex.id == fPath) { exists = true; break; }
-        if (exists) continue;
-
-        SizeCategory sz = forcedSize;
-        if (sz == SizeCategory::Any)
-        {
-            const juce::String pLow = fPath.toLowerCase();
-            if (pLow.contains("impact") || pLow.contains("riser") || pLow.contains("fx"))
-                sz = SizeCategory::ImpactsFX;
-            else if (pLow.contains("big") || pLow.contains("large") || pLow.contains("low") || pLow.contains("bass"))
-                sz = SizeCategory::Big;
-            else if (pLow.contains("med") || pLow.contains("mid") || pLow.contains("tom"))
-                sz = SizeCategory::Medium;
-            else if (pLow.contains("small") || pLow.contains("sml") || pLow.contains("snare") || pLow.contains("rim"))
-                sz = SizeCategory::Small;
-            else if (pLow.contains("high") || pLow.contains("hat") || pLow.contains("shaker") || pLow.contains("metal"))
-                sz = SizeCategory::High;
-            else
-                sz = SizeCategory::Medium;
-        }
-
-        SampleEntry e;
-        e.id = fPath;
-        e.displayName = f.getFileNameWithoutExtension();
-        e.file = f;
-        e.packName = packName;
-        e.size = sz;
-        libraryCatalog.push_back(e);
-    }
+        addSingleFileToCatalog(f, packName, SizeCategory::Any);
 }
 
 void EnsembleXAudioProcessor::rescanAllPacks()
@@ -796,14 +902,10 @@ void EnsembleXAudioProcessor::rescanAllPacks()
 
     for (const auto& pk : userPacks)
     {
-        // Scan explicit category folders first
-        for (int c = 0; c < 5; ++c)
-            if (pk.categoryFolders[static_cast<size_t>(c)].isDirectory())
-                scanFolderIntoCatalog(pk.categoryFolders[static_cast<size_t>(c)], pk.name, static_cast<SizeCategory>(c));
-
-        // Also scan root folder for any remaining uncategorized WAVs
         if (pk.rootFolder.isDirectory())
-            scanFolderIntoCatalog(pk.rootFolder, pk.name, SizeCategory::Any);
+            scanFolderIntoCatalog(pk.rootFolder, pk.name);
+        for (const auto& ef : pk.extraFiles)
+            addSingleFileToCatalog(ef.file, pk.name, ef.forcedCategory);
     }
 }
 
@@ -851,7 +953,6 @@ std::shared_ptr<const SampleBufferData> EnsembleXAudioProcessor::getOrLoadSample
     std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(targetFile));
     if (reader == nullptr || reader->lengthInSamples <= 0) return nullptr;
 
-    // Cap one-shot length to 12 seconds max (supports risers/impacts cleanly while protecting low RAM)
     const int maxSamples = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, static_cast<juce::int64>(reader->sampleRate * 12.0)));
     auto loaded = std::make_shared<SampleBufferData>();
     loaded->id = sampleId;
@@ -1057,14 +1158,12 @@ void EnsembleXAudioProcessor::randomizeGroup(int groupIdx)
 }
 
 // =========================================================================
-// Creator Preset Manager & XML State
+// Creator Preset Manager (Stored inside Custom Data Folder -> Presets/)
 // =========================================================================
 
 juce::File EnsembleXAudioProcessor::getPresetsRootDirectory() const
 {
-    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                   .getChildFile("NoiseMu6ixStudio")
-                   .getChildFile("EnsembleX_Presets");
+    auto dir = getActiveDataFolder().getChildFile("Presets");
     dir.createDirectory();
     return dir;
 }
@@ -1127,7 +1226,7 @@ bool EnsembleXAudioProcessor::loadPresetFile(const juce::File& file)
 juce::XmlElement* EnsembleXAudioProcessor::createStateXml()
 {
     auto* root = new juce::XmlElement("EnsembleXState");
-    root->setAttribute("version", "1.0.1");
+    root->setAttribute("version", "1.0.2");
     root->setAttribute("presetName", currentPresetName);
     root->setAttribute("activePackName", activePackName);
     root->setAttribute("activeTheme", activeThemeIndex.load());
@@ -1202,9 +1301,9 @@ void EnsembleXAudioProcessor::applyStateXml(const juce::XmlElement& xml)
     activeThemeIndex.store(juce::jlimit(0, 9, xml.getIntAttribute("activeTheme", 0)));
     uiScaleMode.store(juce::jlimit(0, 2, xml.getIntAttribute("uiScale", 2)));
     eqDnaOn.store(xml.getBoolAttribute("eqDnaOn", true));
-    eqDnaMode.store(xml.getIntAttribute("eqDnaMode", 0));
+    eqDnaMode.store(juce::jlimit(0, kNumEqDnaPresets - 1, xml.getIntAttribute("eqDnaMode", 0)));
     reverbOn.store(xml.getBoolAttribute("reverbOn", true));
-    reverbMode.store(xml.getIntAttribute("reverbMode", 0));
+    reverbMode.store(juce::jlimit(0, kNumReverbPresets - 1, xml.getIntAttribute("reverbMode", 0)));
 
     if (auto* paramsXml = xml.getChildByName(apvts.state.getType().toString()))
         apvts.replaceState(juce::ValueTree::fromXml(*paramsXml));
@@ -1280,41 +1379,67 @@ void EnsembleXAudioProcessor::applyStateXml(const juce::XmlElement& xml)
 
 void EnsembleXAudioProcessor::savePackConfigToDisk()
 {
-    auto cfgDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                      .getChildFile("NoiseMu6ixStudio");
-    cfgDir.createDirectory();
-    auto cfgFile = cfgDir.getChildFile("EnsembleX_packs_v101.xml");
-
+    auto cfgFile = getActiveDataFolder().getChildFile("packs.xml");
     juce::XmlElement xml("EnsembleXPacks");
+    xml.setAttribute("version", "1.0.2");
+
     for (const auto& pk : userPacks)
     {
         auto* pXml = xml.createNewChildElement("Pack");
         pXml->setAttribute("name", pk.name);
         pXml->setAttribute("root", pk.rootFolder.getFullPathName());
-        for (int c = 0; c < 5; ++c)
-            pXml->setAttribute("cat" + juce::String(c), pk.categoryFolders[static_cast<size_t>(c)].getFullPathName());
+        for (const auto& ef : pk.extraFiles)
+        {
+            auto* fXml = pXml->createNewChildElement("ExtraFile");
+            fXml->setAttribute("path", ef.file.getFullPathName());
+            fXml->setAttribute("cat", static_cast<int>(ef.forcedCategory));
+        }
     }
+
+    auto* tagsXml = xml.createNewChildElement("AutoTags");
+    for (const auto& kv : autoTagCache)
+    {
+        auto* tXml = tagsXml->createNewChildElement("Tag");
+        tXml->setAttribute("id", kv.first);
+        tXml->setAttribute("cat", static_cast<int>(kv.second));
+    }
+
     xml.writeTo(cfgFile);
 }
 
 void EnsembleXAudioProcessor::loadPackConfigFromDisk()
 {
-    auto cfgFile = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                       .getChildFile("NoiseMu6ixStudio")
-                       .getChildFile("EnsembleX_packs_v101.xml");
+    auto cfgFile = getActiveDataFolder().getChildFile("packs.xml");
     if (!cfgFile.existsAsFile()) return;
     if (auto xml = juce::XmlDocument::parse(cfgFile))
     {
         userPacks.clear();
+        autoTagCache.clear();
         for (auto* pXml : xml->getChildWithTagNameIterator("Pack"))
         {
             UserPack pk;
             pk.name = pXml->getStringAttribute("name");
             pk.rootFolder = juce::File(pXml->getStringAttribute("root"));
-            for (int c = 0; c < 5; ++c)
-                pk.categoryFolders[static_cast<size_t>(c)] = juce::File(pXml->getStringAttribute("cat" + juce::String(c)));
+            for (auto* fXml : pXml->getChildWithTagNameIterator("ExtraFile"))
+            {
+                DroppedFileEntry d;
+                d.file = juce::File(fXml->getStringAttribute("path"));
+                d.forcedCategory = static_cast<SizeCategory>(fXml->getIntAttribute("cat", static_cast<int>(SizeCategory::Any)));
+                if (d.file.existsAsFile())
+                    pk.extraFiles.push_back(d);
+            }
             if (pk.name.isNotEmpty())
                 userPacks.push_back(pk);
+        }
+        if (auto* tagsXml = xml->getChildByName("AutoTags"))
+        {
+            for (auto* tXml : tagsXml->getChildWithTagNameIterator("Tag"))
+            {
+                const auto sid = tXml->getStringAttribute("id");
+                const int cat = tXml->getIntAttribute("cat", static_cast<int>(SizeCategory::Medium));
+                if (sid.isNotEmpty())
+                    autoTagCache[sid] = static_cast<SizeCategory>(juce::jlimit(0, 4, cat));
+            }
         }
     }
 }

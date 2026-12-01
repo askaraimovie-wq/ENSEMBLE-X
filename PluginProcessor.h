@@ -20,7 +20,7 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 3.0; }
+    double getTailLengthSeconds() const override { return 3.2; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -37,45 +37,53 @@ public:
 
     juce::CriticalSection stateLock;
 
-    // 15 Drum Groups (0..14) + 1 FX Bank (15, whose 10 slots map to the 10 Red FX Keys C7..E8!)
+    // 15 Drum Groups (0..14) + 1 FX Bank (15 -> 10 Red FX Keys C7..E8)
     std::array<EnsembleX::DrumGroup, EnsembleX::kTotalGroupBanks> groups;
     EnsembleX::DrumGroup clipboardGroup;
     bool hasClipboard = false;
 
     EnsembleX::RealismSettings realism;
 
+    // User-Selectable Custom Data Folder (Stores Presets/ & packs.xml!)
+    juce::File customDataFolder;
+
     // Dynamic User Packs & Sample Catalog (100% Empty by default — ZERO demo sounds!)
     std::vector<EnsembleX::UserPack> userPacks;
     std::vector<EnsembleX::SampleEntry> libraryCatalog;
 
-    // Active Pack Name ("ALL" or specific user pack name)
     juce::String activePackName { "ALL" };
     juce::String currentPresetName { "DEFAULT" };
 
     // UI & Mode State
-    std::atomic<int> selectedGroup { 0 };    // 0..14 = Drum Groups, 15 = IMPACTS/FX (10 Red Keys)
+    std::atomic<int> selectedGroup { 0 };
     std::atomic<bool> selectGroupViaMidi { true };
-    std::atomic<int> activeThemeIndex { 0 }; // 0..9 (0 = Paper Sketch)
-    std::atomic<int> uiScaleMode { 2 };      // 0=25%, 1=50%, 2=100%
+    std::atomic<int> activeThemeIndex { 0 };
+    std::atomic<int> uiScaleMode { 2 };
 
     std::atomic<bool> eqDnaOn { true };
-    std::atomic<int> eqDnaMode { 0 };
+    std::atomic<int> eqDnaMode { 0 };   // 0..9 (10 Tone Presets)
     std::atomic<bool> reverbOn { true };
-    std::atomic<int> reverbMode { 0 };
+    std::atomic<int> reverbMode { 0 };  // 0..9 (10 Drum Reverbs)
     std::array<std::atomic<bool>, 4> micMute;
     std::array<std::atomic<bool>, 4> micSolo;
 
-    // Live Telemetry & Real-time MIDI Key Press Animation State
+    // Live Telemetry & Key Press Animation State
     std::atomic<float> cpuUsagePercent { 0.0f };
     std::atomic<size_t> loadedRamBytes { 0 };
     std::atomic<int> activeVoiceCount { 0 };
     std::array<std::atomic<uint8_t>, 128> midiKeyDown;
     std::array<std::atomic<float>, 128> keyPressPulse;
 
-    // --- Pack & Explorer Operations (SOURCE Page) ---
+    // --- Custom Data Folder Management ---
+    juce::File getActiveDataFolder() const;
+    void setCustomDataFolder(const juce::File& newFolder);
+    void openDataFolderInExplorer() const;
+
+    // --- Simplified Pack + Auto-Frequency Sort + Drag & Drop Operations ---
     bool addUserPackFromFolder(const juce::File& folder);
     void deleteUserPack(int packIndex);
-    void linkCategoryFolderToPack(int packIndex, EnsembleX::SizeCategory cat, const juce::File& folder);
+    int handleDroppedFilesOrFolders(const juce::StringArray& paths, int targetPackIdx, EnsembleX::SizeCategory targetCat);
+    void retagSampleCategory(const juce::String& sampleId, EnsembleX::SizeCategory newCat);
     void rescanAllPacks();
     std::vector<EnsembleX::SampleEntry> getSamplesForPackAndCategory(const juce::String& packName, EnsembleX::SizeCategory cat);
     int countSamplesInPackCategory(const juce::String& packName, EnsembleX::SizeCategory cat);
@@ -88,13 +96,13 @@ public:
     void copyGroup(int groupIdx);
     void pasteGroup(int groupIdx);
 
-    // --- Audition & Interactive Triggers ---
+    // --- Audition & Triggers ---
     void triggerNoteFromUI(int midiNote, float velocity = 0.90f);
     void releaseNoteFromUI(int midiNote);
     void auditionSlotFromUI(int groupIdx, int slotIdx);
     void auditionCatalogSampleFromUI(const juce::String& sampleId);
 
-    // --- Preset Manager (Saved per Pack in AppData, loaded from GLOBAL dropdown) ---
+    // --- Preset Manager (Saved inside Custom Data Folder -> Presets/) ---
     juce::File getPresetsRootDirectory() const;
     std::vector<juce::File> getPresetsForActivePack() const;
     bool saveNamedPreset(const juce::String& presetName, const juce::String& targetPack);
@@ -108,6 +116,7 @@ public:
 private:
     juce::AudioFormatManager formatManager;
     std::unordered_map<juce::String, std::shared_ptr<const EnsembleX::SampleBufferData>> audioCache;
+    std::unordered_map<juce::String, EnsembleX::SizeCategory> autoTagCache;
 
     std::array<EnsembleX::Voice, EnsembleX::kMaxVoices> voices;
     uint64_t voiceOrderCounter = 0;
@@ -121,16 +130,22 @@ private:
     EnsembleX::FastBiquad farMicHP;
     EnsembleX::LightReverb roomMicReverb;
     EnsembleX::LightReverb masterReverb;
+    EnsembleX::FastBiquad masterRevHP;
 
+    // 10 EQ DNA 3-Band + HP/LP Filters
     EnsembleX::FastBiquad eqDnaLow;
+    EnsembleX::FastBiquad eqDnaMid;
     EnsembleX::FastBiquad eqDnaHigh;
+    EnsembleX::FastBiquad eqDnaHP;
+    EnsembleX::FastBiquad eqDnaLP;
+    int lastAppliedEqMode = -1;
+    int lastAppliedRevMode = -1;
 
-    // Lock-free UI trigger FIFO
     struct UITriggerEvent
     {
-        int type = 0; // 0=midiNoteOn, 1=slotAudition, 2=catalogAudition
-        int a = -1;   // midiNote or groupIdx
-        int b = -1;   // slotIdx
+        int type = 0;
+        int a = -1;
+        int b = -1;
         float velocity = 0.88f;
     };
     static constexpr int kTriggerFifoSize = 64;
@@ -142,16 +157,21 @@ private:
     juce::Random dspRng;
     juce::Random uiRng;
 
+    juce::File getBootstrapPointerFile() const;
+    void loadBootstrapDataFolderPath();
+    void saveBootstrapDataFolderPath();
+
     std::shared_ptr<const EnsembleX::SampleBufferData> getOrLoadSample(const juce::String& sampleId);
     void purgeUnusedSamplesFromRam();
-    void scanFolderIntoCatalog(const juce::File& dir, const juce::String& packName, EnsembleX::SizeCategory forcedSize);
+    void addSingleFileToCatalog(const juce::File& f, const juce::String& packName, EnsembleX::SizeCategory forcedSize);
+    void scanFolderIntoCatalog(const juce::File& dir, const juce::String& packName);
     void handleMidiNoteOnInternal(int note, float vel);
     void triggerDrumGroupVoices(int groupIdx, bool rightHand, float velocity, int onlySlot = -1);
     void triggerFXKeyVoice(int fxIndex, float velocity);
     void spawnSingleVoice(int groupIdx, const EnsembleX::DrumGroup& grp, const EnsembleX::DrumSlot& sl,
                           bool rightHand, float velocity, float layerNorm,
                           float extraDelayMs, float extraDetuneCents, float extraPanOffset, float extraGainScale);
-    void updateGlobalDspFilters();
+    void updateGlobalDspFilters(bool force = false);
 
     juce::XmlElement* createStateXml();
     void applyStateXml(const juce::XmlElement& xml);
