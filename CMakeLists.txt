@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(ENSEMBLE_X VERSION 1.0.0)
+project(ENSEMBLE_X VERSION 1.0.1)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,7 +14,7 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
-# Switch ENSEMBLE_CREATOR_MODE to OFF for future Commercial Release (hides SOURCE page)
+# Switch ENSEMBLE_CREATOR_MODE to OFF for future Commercial Release (hides SOURCE page & preset save)
 option(ENSEMBLE_CREATOR_MODE "Enable Creator SOURCE page" ON)
 
 juce_add_plugin(ENSEMBLE_X
@@ -42,7 +42,6 @@ target_compile_definitions(ENSEMBLE_X
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
-        JUCE_DISPLAY_SPLASH_SCREEN=0
         ENSEMBLE_CREATOR_MODE=$<IF:$<BOOL:${ENSEMBLE_CREATOR_MODE}>,1,0>
 )
 
