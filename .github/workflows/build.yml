@@ -1,4 +1,4 @@
-name: Build ENSEMBLE X v1.0.2 (Windows VST3)
+name: Build ENSEMBLE X v1.0.3 (Windows VST3)
 
 on:
   push:
@@ -22,5 +22,5 @@ jobs:
       - name: Upload Windows VST3 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ENSEMBLE_X_v1.0.2_Windows_VST3
+          name: ENSEMBLE_X_v1.0.3_Windows_VST3
           path: build/ENSEMBLE_X_artefacts/Release/VST3/
