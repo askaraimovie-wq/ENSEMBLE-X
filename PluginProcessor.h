@@ -37,72 +37,94 @@ public:
 
     juce::CriticalSection stateLock;
 
-    // 15 Drum Groups (0..14) + 1 FX Bank (15 -> 10 Red FX Keys C7..E8)
     std::array<EnsembleX::DrumGroup, EnsembleX::kTotalGroupBanks> groups;
     EnsembleX::DrumGroup clipboardGroup;
     bool hasClipboard = false;
 
+    EnsembleX::MasterEqualizerSettings masterEQ;
+    std::atomic<bool> masterEqDirty { true };
+
     EnsembleX::RealismSettings realism;
 
-    // User-Selectable Custom Data Folder (Stores Presets/ & packs.xml!)
+    // User-Selectable Custom Data Folder
     juce::File customDataFolder;
 
-    // Dynamic User Packs & Sample Catalog (100% Empty by default — ZERO demo sounds!)
+    // Dynamic User Packs & Catalog (100% Empty by default — ZERO demo sounds!)
     std::vector<EnsembleX::UserPack> userPacks;
     std::vector<EnsembleX::SampleEntry> libraryCatalog;
 
     juce::String activePackName { "ALL" };
     juce::String currentPresetName { "DEFAULT" };
 
-    // UI & Mode State
+    // UI & Global State
     std::atomic<int> selectedGroup { 0 };
     std::atomic<bool> selectGroupViaMidi { true };
     std::atomic<int> activeThemeIndex { 0 };
-    std::atomic<int> uiScaleMode { 2 };
+    std::atomic<int> defaultThemeIndex { 0 };
+    std::atomic<int> uiScaleMode { 1 }; // 0=75%, 1=100% (Default Center!), 2=125%
 
-    std::atomic<bool> eqDnaOn { true };
-    std::atomic<int> eqDnaMode { 0 };   // 0..9 (10 Tone Presets)
+    // Global Globe Switches (Apply Envelope / Unity to ALL groups!)
+    std::atomic<bool> globalEnvelopeMode { false };
+    std::atomic<bool> globalUnityMode { false };
+
+    // Individual ON/OFF toggles (Skipped for 0% CPU when OFF!)
+    std::atomic<bool> driveOn { true };
+    std::atomic<bool> widthOn { true };
     std::atomic<bool> reverbOn { true };
-    std::atomic<int> reverbMode { 0 };  // 0..9 (10 Drum Reverbs)
+    std::atomic<int> reverbMode { 0 }; // 0..19 (20 Reverbs)
     std::array<std::atomic<bool>, 4> micMute;
     std::array<std::atomic<bool>, 4> micSolo;
 
-    // Live Telemetry & Key Press Animation State
+    // Live Telemetry & Key Press Animation
     std::atomic<float> cpuUsagePercent { 0.0f };
     std::atomic<size_t> loadedRamBytes { 0 };
     std::atomic<int> activeVoiceCount { 0 };
+    std::atomic<float> outputClipLevel { 0.0f };
     std::array<std::atomic<uint8_t>, 128> midiKeyDown;
     std::array<std::atomic<float>, 128> keyPressPulse;
 
-    // --- Custom Data Folder Management ---
+    // --- Custom Data Folder & User Preferences (Default Theme!) ---
     juce::File getActiveDataFolder() const;
     void setCustomDataFolder(const juce::File& newFolder);
     void openDataFolderInExplorer() const;
+    void saveDefaultThemePreference(int themeIdx);
 
-    // --- Simplified Pack + Auto-Frequency Sort + Drag & Drop Operations ---
-    bool addUserPackFromFolder(const juce::File& folder);
+    // --- Manual Pack & 5 Drop-Zone Category Operations ---
+    int createNewUserPack(const juce::String& name);
     void deleteUserPack(int packIndex);
-    int handleDroppedFilesOrFolders(const juce::StringArray& paths, int targetPackIdx, EnsembleX::SizeCategory targetCat);
-    void retagSampleCategory(const juce::String& sampleId, EnsembleX::SizeCategory newCat);
-    void rescanAllPacks();
-    std::vector<EnsembleX::SampleEntry> getSamplesForPackAndCategory(const juce::String& packName, EnsembleX::SizeCategory cat);
-    int countSamplesInPackCategory(const juce::String& packName, EnsembleX::SizeCategory cat);
+    void setPackCategoryName(int packIndex, int catIdx, const juce::String& newName);
+    int addFilesToPackCategory(int packIndex, int catIdx, const juce::StringArray& paths);
+    void clearPackCategory(int packIndex, int catIdx);
+    void rebuildCatalogFromPacks();
+    std::vector<EnsembleX::SampleEntry> getFilteredCatalogForCurrentPack() const;
 
-    // --- Group & Slot Operations ---
-    void randomizeGroup(int groupIdx);
+    // --- Dynamic Non-Repeating USE: Choices for Group Creator ---
+    std::vector<EnsembleX::UseFilterChoice> getDynamicUseChoices(int groupIdx) const;
+
+    // --- Group, Load/Unload & Individual Dice Operations ---
+    void toggleGroupRamLoaded(int groupIdx);
+    void randomizeGroupFull(int groupIdx);
+    void diceGroupNumberOfInstruments(int groupIdx);
+    void diceGroupUseCategory(int groupIdx);
+    void diceGroupPitchOnly(int groupIdx);
+    void diceGroupPanOnly(int groupIdx);
+
     void assignSlotSample(int groupIdx, int slotIdx, const juce::String& sampleId);
     void clearGroup(int groupIdx);
     void clearAllGroups();
     void copyGroup(int groupIdx);
     void pasteGroup(int groupIdx);
 
-    // --- Audition & Triggers ---
+    void applyEnvelopeToAllIfGlobal(int sourceGroupIdx);
+    void applyUnityToAllIfGlobal(int sourceGroupIdx);
+
+    // --- Triggers & Audition ---
     void triggerNoteFromUI(int midiNote, float velocity = 0.90f);
     void releaseNoteFromUI(int midiNote);
     void auditionSlotFromUI(int groupIdx, int slotIdx);
-    void auditionCatalogSampleFromUI(const juce::String& sampleId);
+    void auditionFileDirectlyFromUI(const juce::File& file);
 
-    // --- Preset Manager (Saved inside Custom Data Folder -> Presets/) ---
+    // --- Preset Manager (Saved in Custom Data Folder -> Presets/) ---
     juce::File getPresetsRootDirectory() const;
     std::vector<juce::File> getPresetsForActivePack() const;
     bool saveNamedPreset(const juce::String& presetName, const juce::String& targetPack);
@@ -116,10 +138,10 @@ public:
 private:
     juce::AudioFormatManager formatManager;
     std::unordered_map<juce::String, std::shared_ptr<const EnsembleX::SampleBufferData>> audioCache;
-    std::unordered_map<juce::String, EnsembleX::SizeCategory> autoTagCache;
 
     std::array<EnsembleX::Voice, EnsembleX::kMaxVoices> voices;
     uint64_t voiceOrderCounter = 0;
+    int idleTailSamples = 0; // Smart Auto-Sleep -> True 0.0% Idle CPU!
 
     // 4 Virtual Mic Buses DSP
     EnsembleX::StereoDelayLine midMicDelay;
@@ -132,13 +154,13 @@ private:
     EnsembleX::LightReverb masterReverb;
     EnsembleX::FastBiquad masterRevHP;
 
-    // 10 EQ DNA 3-Band + HP/LP Filters
-    EnsembleX::FastBiquad eqDnaLow;
-    EnsembleX::FastBiquad eqDnaMid;
-    EnsembleX::FastBiquad eqDnaHigh;
-    EnsembleX::FastBiquad eqDnaHP;
-    EnsembleX::FastBiquad eqDnaLP;
-    int lastAppliedEqMode = -1;
+    // Master 6-Band Parametric Equalizer DSP
+    EnsembleX::FastBiquad eqHP1, eqHP2;
+    EnsembleX::FastBiquad eqLow;
+    EnsembleX::FastBiquad eqLowMid;
+    EnsembleX::FastBiquad eqHighMid;
+    EnsembleX::FastBiquad eqHigh;
+    EnsembleX::FastBiquad eqLP1, eqLP2;
     int lastAppliedRevMode = -1;
 
     struct UITriggerEvent
@@ -157,21 +179,21 @@ private:
     juce::Random dspRng;
     juce::Random uiRng;
 
-    juce::File getBootstrapPointerFile() const;
-    void loadBootstrapDataFolderPath();
-    void saveBootstrapDataFolderPath();
+    juce::File getBootstrapPrefsFile() const;
+    void loadBootstrapPreferences();
+    void saveBootstrapPreferences();
 
     std::shared_ptr<const EnsembleX::SampleBufferData> getOrLoadSample(const juce::String& sampleId);
     void purgeUnusedSamplesFromRam();
-    void addSingleFileToCatalog(const juce::File& f, const juce::String& packName, EnsembleX::SizeCategory forcedSize);
-    void scanFolderIntoCatalog(const juce::File& dir, const juce::String& packName);
+    void applyPanningToGroup(int groupIdx);
+    void applyPitchRandToGroup(int groupIdx);
     void handleMidiNoteOnInternal(int note, float vel);
     void triggerDrumGroupVoices(int groupIdx, bool rightHand, float velocity, int onlySlot = -1);
     void triggerFXKeyVoice(int fxIndex, float velocity);
     void spawnSingleVoice(int groupIdx, const EnsembleX::DrumGroup& grp, const EnsembleX::DrumSlot& sl,
                           bool rightHand, float velocity, float layerNorm,
                           float extraDelayMs, float extraDetuneCents, float extraPanOffset, float extraGainScale);
-    void updateGlobalDspFilters(bool force = false);
+    void updateMasterEqFilters();
 
     juce::XmlElement* createStateXml();
     void applyStateXml(const juce::XmlElement& xml);

@@ -12,83 +12,31 @@
 
 namespace EnsembleX
 {
-    static constexpr int kNumDrumGroups = 15;       // 3 Octaves (FL C4, C5, C6; A# & B empty!)
-    static constexpr int kNumFXKeys = 10;           // 10 Red White Keys (FL C7..E8)
+    static constexpr int kNumDrumGroups = 15;          // 3 Octaves (FL C4, C5, C6; A# & B empty!)
+    static constexpr int kNumFXKeys = 10;              // 10 Red White Keys (FL C7..E8)
     static constexpr int kFXGroupIndex = kNumDrumGroups; // 15
     static constexpr int kTotalGroupBanks = kNumDrumGroups + 1; // 16
     static constexpr int kNumSlotsPerGroup = 10;
     static constexpr int kMaxVoices = 80;
+    static constexpr int kNumReverbPresets = 20;
 
-    static constexpr int kNumEqDnaPresets = 10;
-    static constexpr int kNumReverbPresets = 10;
+    // 9 manual category buckets per Pack:
+    // 0..3 = DRUMS (White Keys: 4 custom-named categories, e.g. LOW/BIG, MEDIUM, SMALL, SNARE)
+    // 4..7 = PERC  (Black Keys: 4 custom-named categories, e.g. WOOD, HAND, METALS, SHAKEN)
+    // 8    = IMPACTS / FX (10 Red White Keys)
+    static constexpr int kNumPackCategories = 9;
+    static constexpr int kFXCategoryIndex = 8;
 
-    enum class SizeCategory : int
+    // Ultra-fast smooth analog soft-clipper (10x faster than std::tanh on low-end CPUs)
+    inline float fastSoftClip(float x) noexcept
     {
-        Big = 0,
-        Medium = 1,
-        Small = 2,
-        High = 3,
-        ImpactsFX = 4,
-        Any = 5
-    };
-
-    inline juce::String sizeToShortString(SizeCategory c)
-    {
-        switch (c)
-        {
-            case SizeCategory::Big:       return "BIG";
-            case SizeCategory::Medium:    return "MED";
-            case SizeCategory::Small:     return "SML";
-            case SizeCategory::High:      return "HI";
-            case SizeCategory::ImpactsFX: return "FX";
-            default:                      return "ANY";
-        }
+        if (x > 3.0f) return 1.0f;
+        if (x < -3.0f) return -1.0f;
+        const float x2 = x * x;
+        return x * (27.0f + x2) / (27.0f + 9.0f * x2);
     }
 
-    inline juce::String sizeToFolderLabel(SizeCategory c)
-    {
-        switch (c)
-        {
-            case SizeCategory::Big:       return "BIG";
-            case SizeCategory::Medium:    return "MEDIUM";
-            case SizeCategory::Small:     return "SMALL";
-            case SizeCategory::High:      return "HIGH";
-            case SizeCategory::ImpactsFX: return "IMPACTS / FX";
-            default:                      return "ALL";
-        }
-    }
-
-    // 10 Practical Tone Presets for EQ DNA (3-Band Multi-Curve + Optional Bandpass/HPF)
-    struct EqDnaPresetSpec
-    {
-        const char* name;
-        float lowFreq, lowQ, lowDb;
-        float midFreq, midQ, midDb;
-        float highFreq, highDb;
-        bool useHpFilter;
-        float hpFreq;
-        bool useLpFilter;
-        float lpFreq;
-    };
-
-    inline const std::array<EqDnaPresetSpec, kNumEqDnaPresets>& getEqDnaPresets()
-    {
-        static const std::array<EqDnaPresetSpec, kNumEqDnaPresets> presets = {{
-            { "CINEMA SUB",    65.0f,  0.85f,  4.8f,  340.0f, 1.1f, -2.5f, 5200.0f,  2.2f, false,  20.0f, false, 18000.0f },
-            { "TAIKO THUNDER", 82.0f,  0.90f,  5.2f, 2500.0f, 1.2f,  3.2f, 6500.0f,  1.2f, false,  20.0f, false, 18000.0f },
-            { "FOLK PUNCH",   140.0f,  1.00f,  3.8f, 1800.0f, 1.3f,  3.5f, 5800.0f,  1.8f, true,   45.0f, false, 18000.0f },
-            { "WORLD CRISP",  120.0f,  0.85f,  1.4f, 3400.0f, 1.1f,  3.8f, 7000.0f,  3.6f, true,   55.0f, false, 18000.0f },
-            { "DARK DRAMA",    75.0f,  0.75f,  4.2f,  900.0f, 0.9f, -1.5f, 3600.0f, -4.8f, false,  20.0f, true,   6800.0f },
-            { "WARM WOOD",    200.0f,  1.10f,  3.6f,  720.0f, 1.2f,  1.8f, 4500.0f, -2.0f, true,   40.0f, false, 18000.0f },
-            { "SMACK & SNAP", 110.0f,  0.80f,  1.5f, 2200.0f, 1.4f,  4.6f, 5000.0f,  3.4f, true,   65.0f, false, 18000.0f },
-            { "VINTAGE TAPE", 110.0f,  0.80f,  3.4f,  550.0f, 0.9f,  1.2f, 4800.0f, -3.2f, true,   38.0f, true,   7800.0f },
-            { "LO-FI RADIO",  380.0f,  0.90f, -3.0f, 1350.0f, 1.0f,  4.8f, 3200.0f, -5.5f, true,  280.0f, true,   3400.0f },
-            { "BRIGHT AIR",    95.0f,  0.80f,  0.8f, 3800.0f, 1.0f,  2.2f, 6200.0f,  5.2f, true,   50.0f, false, 18000.0f }
-        }};
-        return presets;
-    }
-
-    // 10 Drum Reverb Presets (Distinct Room/Hall/Plate/Canyon characters, Low-CPU!)
+    // 20 Reverbs: 10 Common Studio + 10 Architectural / Atmospheric Spaces
     struct ReverbPresetSpec
     {
         const char* name;
@@ -103,18 +51,71 @@ namespace EnsembleX
     inline const std::array<ReverbPresetSpec, kNumReverbPresets>& getReverbPresets()
     {
         static const std::array<ReverbPresetSpec, kNumReverbPresets> presets = {{
-            { "HIGH FLYER",   1.02f, -0.05f, 1.00f, 180.0f, 1.25f, 1.15f },
-            { "TAIKO HALL",   1.18f,  0.10f, 1.20f,  90.0f, 1.15f, 1.20f },
-            { "EPIC CANYON",  1.34f,  0.02f, 1.65f, 140.0f, 1.40f, 1.25f },
-            { "WOOD ROOM",    0.66f,  0.22f, 0.55f, 130.0f, 0.92f, 1.10f },
-            { "TIGHT STUDIO", 0.44f,  0.18f, 0.35f, 190.0f, 0.85f, 1.05f },
-            { "DARK CHAMBER", 0.92f,  0.42f, 0.95f, 100.0f, 1.05f, 1.18f },
-            { "PLATE PUNCH",  0.82f, -0.08f, 0.45f, 260.0f, 1.18f, 1.22f },
-            { "TEMPLE COURT", 1.12f,  0.14f, 1.35f, 160.0f, 1.30f, 1.18f },
-            { "ARENA STOMP",  1.22f,  0.08f, 1.50f, 120.0f, 1.35f, 1.24f },
-            { "SHIMMER AIR",  1.08f, -0.18f, 1.10f, 420.0f, 1.45f, 1.15f }
+            // 10 Common Studio Reverbs
+            { "Room",         0.56f,  0.18f, 0.45f, 150.0f, 0.95f, 1.08f },
+            { "Studio",       0.42f,  0.22f, 0.30f, 180.0f, 0.86f, 1.05f },
+            { "Wood Room",    0.64f,  0.26f, 0.55f, 120.0f, 0.94f, 1.12f },
+            { "Chamber",      0.84f,  0.30f, 0.85f, 130.0f, 1.08f, 1.16f },
+            { "Stage",        0.94f,  0.08f, 0.95f, 140.0f, 1.20f, 1.15f },
+            { "Hall",         1.08f,  0.10f, 1.10f, 110.0f, 1.24f, 1.18f },
+            { "Large Hall",   1.22f,  0.12f, 1.30f,  95.0f, 1.30f, 1.22f },
+            { "Plate",        0.80f, -0.10f, 0.40f, 260.0f, 1.18f, 1.20f },
+            { "Arena",        1.26f,  0.06f, 1.50f, 120.0f, 1.38f, 1.24f },
+            { "Space",        1.36f, -0.06f, 1.40f, 220.0f, 1.48f, 1.22f },
+
+            // 10 Architectural / Atmospheric Spaces
+            { "Temple",       1.16f,  0.16f, 1.25f, 115.0f, 1.32f, 1.22f },
+            { "Watch Tower",  1.10f,  0.04f, 1.60f, 190.0f, 1.28f, 1.20f },
+            { "Stone Cave",   1.24f,  0.38f, 1.35f,  85.0f, 1.14f, 1.25f },
+            { "Canyon",       1.38f,  0.00f, 1.85f, 150.0f, 1.44f, 1.26f },
+            { "Cathedral",    1.42f,  0.14f, 1.45f, 105.0f, 1.36f, 1.24f },
+            { "Courtyard",    0.76f,  0.10f, 0.90f, 170.0f, 1.26f, 1.14f },
+            { "Warehouse",    1.02f,  0.18f, 1.15f, 145.0f, 1.22f, 1.18f },
+            { "Palace Dome",  1.28f,  0.08f, 1.30f, 125.0f, 1.38f, 1.22f },
+            { "Underground",  0.96f,  0.46f, 0.90f,  80.0f, 1.02f, 1.20f },
+            { "Forest Air",   0.72f, -0.14f, 1.05f, 340.0f, 1.42f, 1.12f }
         }};
         return presets;
+    }
+
+    // 8 Exact Panning Modes (matching In Session Audio photos)
+    inline const juce::StringArray& getPanningModeNames()
+    {
+        static const juce::StringArray names = {
+            "Wide, Even Spread",
+            "Wide, Center Empty",
+            "Narrow",
+            "Center",
+            "Left, Even Spread",
+            "Left, Narrow",
+            "Right, Even Spread",
+            "Right, Narrow"
+        };
+        return names;
+    }
+
+    // 37 Exact Randomize Pitch Options: Off, +/-1..+/-12, +1..+12, -1..-12
+    struct PitchRandSpec
+    {
+        juce::String label;
+        float minSemi;
+        float maxSemi;
+    };
+
+    inline const std::vector<PitchRandSpec>& getPitchRandSpecs()
+    {
+        static const std::vector<PitchRandSpec> specs = [] {
+            std::vector<PitchRandSpec> v;
+            v.push_back({ "Off", 0.0f, 0.0f });
+            for (int i = 1; i <= 12; ++i)
+                v.push_back({ "+/- " + juce::String(i), -static_cast<float>(i), static_cast<float>(i) });
+            for (int i = 1; i <= 12; ++i)
+                v.push_back({ "+" + juce::String(i), 0.0f, static_cast<float>(i) });
+            for (int i = 1; i <= 12; ++i)
+                v.push_back({ "-" + juce::String(i), -static_cast<float>(i), 0.0f });
+            return v;
+        }();
+        return specs;
     }
 
     // FL Studio Piano Roll Note Mapping: FL C4 = MIDI 48 | FL C5 = MIDI 60 | FL C6 = MIDI 72 | FL C7 = MIDI 84
@@ -124,7 +125,7 @@ namespace EnsembleX
         int rightNote;
         const char* label;
         const char* roleName;
-        SizeCategory defaultSize;
+        int defaultCatIndex; // 0..3 for white keys (Drums), 4..7 for black keys (Perc)
         juce::uint32 keyColourARGB;
         bool isBlackPair;
     };
@@ -133,25 +134,25 @@ namespace EnsembleX
     {
         static const std::array<GroupKeyPair, kNumDrumGroups> pairs = {{
             // Octave 1: FL C4 (A#4=58 & B4=59 EMPTY!)
-            { 48, 50, "C4 & D4",   "BIG 1",      SizeCategory::Big,    0xFFC9734E, false },
-            { 52, 53, "E4 & F4",   "BIG 2",      SizeCategory::Big,    0xFF63A69F, false },
-            { 55, 57, "G4 & A4",   "BIG 3",      SizeCategory::Big,    0xFFC7A97B, false },
-            { 49, 51, "C#4 & D#4", "LOW RIM 1",  SizeCategory::Medium, 0xFFB05A3B, true  },
-            { 54, 56, "F#4 & G#4", "LOW RIM 2",  SizeCategory::Medium, 0xFF47857E, true  },
+            { 48, 50, "C4 & D4",   "DRUM 1",  0, 0xFFC9734E, false },
+            { 52, 53, "E4 & F4",   "DRUM 2",  0, 0xFF63A69F, false },
+            { 55, 57, "G4 & A4",   "DRUM 3",  1, 0xFFC7A97B, false },
+            { 49, 51, "C#4 & D#4", "PERC 1",  4, 0xFFB05A3B, true  },
+            { 54, 56, "F#4 & G#4", "PERC 2",  5, 0xFF47857E, true  },
 
             // Octave 2: FL C5 (A#5=70 & B5=71 EMPTY!)
-            { 60, 62, "C5 & D5",   "MED 1",      SizeCategory::Medium, 0xFFB87F4D, false },
-            { 64, 65, "E5 & F5",   "MED 2",      SizeCategory::Medium, 0xFFE3BD59, false },
-            { 67, 69, "G5 & A5",   "MED 3",      SizeCategory::Medium, 0xFF6CA5B5, false },
-            { 61, 63, "C#5 & D#5", "MED RIM 1",  SizeCategory::Small,  0xFF9C6638, true  },
-            { 66, 68, "F#5 & G#5", "MED RIM 2",  SizeCategory::Small,  0xFFC29A3A, true  },
+            { 60, 62, "C5 & D5",   "DRUM 4",  1, 0xFFB87F4D, false },
+            { 64, 65, "E5 & F5",   "DRUM 5",  1, 0xFFE3BD59, false },
+            { 67, 69, "G5 & A5",   "DRUM 6",  2, 0xFF6CA5B5, false },
+            { 61, 63, "C#5 & D#5", "PERC 3",  5, 0xFF9C6638, true  },
+            { 66, 68, "F#5 & G#5", "PERC 4",  6, 0xFFC29A3A, true  },
 
             // Octave 3: FL C6 (A#6=82 & B6=83 EMPTY!)
-            { 72, 74, "C6 & D6",   "SMALL 1",    SizeCategory::Small,  0xFF7B93C9, false },
-            { 76, 77, "E6 & F6",   "SMALL 2",    SizeCategory::Small,  0xFFA37EB5, false },
-            { 79, 81, "G6 & A6",   "HIGH 1",     SizeCategory::High,   0xFF83B376, false },
-            { 73, 75, "C#6 & D#6", "SMALL CUT",  SizeCategory::Small,  0xFF5D74AB, true  },
-            { 78, 80, "F#6 & G#6", "HIGH METAL", SizeCategory::High,   0xFF845E96, true  }
+            { 72, 74, "C6 & D6",   "DRUM 7",  2, 0xFF7B93C9, false },
+            { 76, 77, "E6 & F6",   "DRUM 8",  2, 0xFFA37EB5, false },
+            { 79, 81, "G6 & A6",   "DRUM 9",  3, 0xFF83B376, false },
+            { 73, 75, "C#6 & D#6", "PERC 5",  6, 0xFF5D74AB, true  },
+            { 78, 80, "F#6 & G#6", "PERC 6",  7, 0xFF845E96, true  }
         }};
         return pairs;
     }
@@ -180,18 +181,27 @@ namespace EnsembleX
         return defs;
     }
 
-    // Simplified User Pack: Single folder (Auto-Frequency Sorted!) + Direct Drag & Drop loose files
-    struct DroppedFileEntry
+    inline std::array<juce::String, kNumPackCategories> getDefaultCategoryNames()
     {
-        juce::File file;
-        SizeCategory forcedCategory = SizeCategory::Any; // Any = Auto-Frequency Sort
+        return {
+            "LOW / BIG", "MEDIUM", "SMALL", "SNARE / EXTRA",
+            "WOOD", "HAND", "METALS", "SHAKEN",
+            "IMPACTS / FX"
+        };
+    }
+
+    // Dynamic Non-Repeating USE: Choice (Single, Pair, or Any)
+    struct UseFilterChoice
+    {
+        juce::String label;
+        int mask = 0; // Bitmask over category indices 0..8
     };
 
     struct UserPack
     {
         juce::String name;
-        juce::File rootFolder; // Optional: single folder auto-sorted into BIG/MED/SMALL/HIGH/FX!
-        std::vector<DroppedFileEntry> extraFiles; // Files dropped via Drag & Drop
+        std::array<juce::String, kNumPackCategories> categoryNames = getDefaultCategoryNames();
+        std::array<std::vector<juce::File>, kNumPackCategories> categoryFiles;
     };
 
     struct SampleEntry
@@ -200,8 +210,8 @@ namespace EnsembleX
         juce::String displayName;
         juce::File file;
         juce::String packName;
-        SizeCategory size = SizeCategory::Medium;
-        bool autoDetected = true;
+        int categoryIndex = 0;    // 0..3 Drums, 4..7 Perc, 8 FX
+        juce::String categoryLabel;
     };
 
     struct SampleBufferData
@@ -216,69 +226,6 @@ namespace EnsembleX
         }
     };
 
-    // Fast Auto-Frequency Classifier (Zero-Crossing + Sub-Bass Energy Ratio in <1ms)
-    // Automatically sorts any one-shot WAV into BIG / MEDIUM / SMALL / HIGH / IMPACTS_FX!
-    inline SizeCategory classifyAudioSampleFast(juce::AudioFormatManager& fm, const juce::File& file)
-    {
-        const juce::String pLow = file.getFullPathName().toLowerCase();
-        // 1. Respect explicit folder/file naming cues first
-        if (pLow.contains("impact") || pLow.contains("riser") || pLow.contains("whoosh") || pLow.contains("boom_fx") || pLow.contains("\\fx\\") || pLow.contains("/fx/"))
-            return SizeCategory::ImpactsFX;
-        if (pLow.contains("\\big\\") || pLow.contains("/big/") || pLow.contains("\\large\\") || pLow.contains("odaiko") || pLow.contains("sub_bass"))
-            return SizeCategory::Big;
-        if (pLow.contains("\\high\\") || pLow.contains("/high/") || pLow.contains("shaker") || pLow.contains("hihat") || pLow.contains("hi-hat") || pLow.contains("cymbal"))
-            return SizeCategory::High;
-        if (pLow.contains("\\small\\") || pLow.contains("/small/") || pLow.contains("snare") || pLow.contains("rim") || pLow.contains("clap") || pLow.contains("stick"))
-            return SizeCategory::Small;
-        if (pLow.contains("\\medium\\") || pLow.contains("/medium/") || pLow.contains("\\med\\") || pLow.contains("/med/"))
-            return SizeCategory::Medium;
-
-        // 2. Fast acoustic analysis on first ~120ms of audio!
-        std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file));
-        if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
-            return SizeCategory::Medium;
-
-        const double durSec = static_cast<double>(reader->lengthInSamples) / reader->sampleRate;
-        if (durSec > 2.6)
-            return SizeCategory::ImpactsFX;
-
-        const int analyzeLen = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, static_cast<juce::int64>(reader->sampleRate * 0.14)));
-        if (analyzeLen < 64)
-            return SizeCategory::High;
-
-        juce::AudioBuffer<float> tmp(1, analyzeLen);
-        reader->read(&tmp, 0, analyzeLen, 0, true, false);
-        const float* x = tmp.getReadPointer(0);
-
-        // Compute Zero-Crossing Rate (estimates dominant frequency) + 1-pole lowpass energy ratio
-        int zc = 0;
-        double totalEnergy = 1e-12;
-        double lowEnergy = 0.0;
-        float lp = 0.0f;
-        const float alpha = juce::jlimit(0.01f, 0.25f, static_cast<float>(2.0 * 3.14159 * 220.0 / reader->sampleRate));
-
-        for (int i = 1; i < analyzeLen; ++i)
-        {
-            const float s = x[i];
-            if ((s >= 0.0f && x[i - 1] < 0.0f) || (s < 0.0f && x[i - 1] >= 0.0f))
-                ++zc;
-            lp += alpha * (s - lp);
-            totalEnergy += static_cast<double>(s * s);
-            lowEnergy   += static_cast<double>(lp * lp);
-        }
-
-        const double estHz = (static_cast<double>(zc) * reader->sampleRate) / (2.0 * static_cast<double>(analyzeLen));
-        const double bassRatio = lowEnergy / totalEnergy;
-
-        if (bassRatio > 0.34 || estHz < 260.0)
-            return SizeCategory::Big;
-        if (estHz > 2400.0 && bassRatio < 0.06)
-            return SizeCategory::High;
-        if (estHz > 950.0 && bassRatio < 0.16)
-            return SizeCategory::Small;
-        return SizeCategory::Medium;
-    }
-
     // Ultra-lightweight inline Biquad Filter (Zero heap allocations)
     struct FastBiquad
     {
@@ -286,6 +233,20 @@ namespace EnsembleX
         float z1L = 0.0f, z2L = 0.0f, z1R = 0.0f, z2R = 0.0f;
 
         void reset() { z1L = z2L = z1R = z2R = 0.0f; }
+
+        void setLowPass1Pole(float freq, float sr)
+        {
+            freq = juce::jlimit(40.0f, sr * 0.45f, freq);
+            const float x = std::exp(-2.0f * juce::MathConstants<float>::pi * freq / sr);
+            b0 = 1.0f - x; b1 = 0.0f; b2 = 0.0f; a1 = -x; a2 = 0.0f;
+        }
+
+        void setHighPass1Pole(float freq, float sr)
+        {
+            freq = juce::jlimit(20.0f, sr * 0.45f, freq);
+            const float x = std::exp(-2.0f * juce::MathConstants<float>::pi * freq / sr);
+            b0 = (1.0f + x) * 0.5f; b1 = -b0; b2 = 0.0f; a1 = -x; a2 = 0.0f;
+        }
 
         void setLowPass(float freq, float q, float sr)
         {
@@ -321,7 +282,7 @@ namespace EnsembleX
 
         void setPeakEQ(float freq, float q, float gainDb, float sr)
         {
-            freq = juce::jlimit(50.0f, sr * 0.45f, freq);
+            freq = juce::jlimit(30.0f, sr * 0.45f, freq);
             const float A = std::pow(10.0f, gainDb / 40.0f);
             const float w0 = 2.0f * juce::MathConstants<float>::pi * freq / sr;
             const float c = std::cos(w0);
@@ -333,6 +294,23 @@ namespace EnsembleX
             b2 = (1.0f - alpha * A) / a0;
             a1 = (-2.0f * c) / a0;
             a2 = (1.0f - alpha / A) / a0;
+        }
+
+        void setLowShelf(float freq, float gainDb, float sr)
+        {
+            freq = juce::jlimit(30.0f, sr * 0.45f, freq);
+            const float A = std::pow(10.0f, gainDb / 40.0f);
+            const float w0 = 2.0f * juce::MathConstants<float>::pi * freq / sr;
+            const float c = std::cos(w0);
+            const float s = std::sin(w0);
+            const float alpha = s * 0.5f * std::sqrt((A + 1.0f / A) * (1.0f / 0.7f - 1.0f) + 2.0f);
+            const float twoSqrtA = 2.0f * std::sqrt(A) * alpha;
+            const float a0 = (A + 1.0f) + (A - 1.0f) * c + twoSqrtA;
+            b0 = (A * ((A + 1.0f) - (A - 1.0f) * c + twoSqrtA)) / a0;
+            b1 = (2.0f * A * ((A - 1.0f) - (A + 1.0f) * c)) / a0;
+            b2 = (A * ((A + 1.0f) - (A - 1.0f) * c - twoSqrtA)) / a0;
+            a1 = (-2.0f * ((A - 1.0f) + (A + 1.0f) * c)) / a0;
+            a2 = ((A + 1.0f) + (A - 1.0f) * c - twoSqrtA) / a0;
         }
 
         void setHighShelf(float freq, float gainDb, float sr)
@@ -352,7 +330,7 @@ namespace EnsembleX
             a2 = ((A + 1.0f) - (A - 1.0f) * c - twoSqrtA) / a0;
         }
 
-        inline void processStereo(float& l, float& r)
+        inline void processStereo(float& l, float& r) noexcept
         {
             const float outL = b0 * l + z1L;
             z1L = b1 * l - a1 * outL + z2L;
@@ -389,7 +367,7 @@ namespace EnsembleX
             writePos = 0;
         }
 
-        inline void pushAndRead(float inL, float inR, int delayL, int delayR, float& outL, float& outR)
+        inline void pushAndRead(float inL, float inR, int delayL, int delayR, float& outL, float& outR) noexcept
         {
             if (bufL.empty()) { outL = inL; outR = inR; return; }
             bufL[static_cast<size_t>(writePos)] = inL;
@@ -400,7 +378,6 @@ namespace EnsembleX
         }
     };
 
-    // Ultra-Low-CPU Algorithmic Stage/Hall/Plate Reverb (4 Comb + 2 Allpass per channel)
     struct LightReverb
     {
         struct Comb
@@ -410,7 +387,7 @@ namespace EnsembleX
             float filterStore = 0.0f;
             void init(int len) { buf.assign(static_cast<size_t>(std::max(16, len)), 0.0f); idx = 0; filterStore = 0.0f; }
             void clear() { std::fill(buf.begin(), buf.end(), 0.0f); filterStore = 0.0f; }
-            inline float process(float in, float fb, float damp)
+            inline float process(float in, float fb, float damp) noexcept
             {
                 float out = buf[static_cast<size_t>(idx)];
                 filterStore = out * (1.0f - damp) + filterStore * damp;
@@ -426,7 +403,7 @@ namespace EnsembleX
             int idx = 0;
             void init(int len) { buf.assign(static_cast<size_t>(std::max(16, len)), 0.0f); idx = 0; }
             void clear() { std::fill(buf.begin(), buf.end(), 0.0f); }
-            inline float process(float in)
+            inline float process(float in) noexcept
             {
                 float bufOut = buf[static_cast<size_t>(idx)];
                 float out = -in + bufOut;
@@ -467,7 +444,7 @@ namespace EnsembleX
             preDelay.clear();
         }
 
-        inline void processStereo(float inL, float inR, float size, float damp, float preDelayMs, float stereoSpread, float& outL, float& outR)
+        inline void processStereo(float inL, float inR, float size, float damp, float preDelayMs, float stereoSpread, float& outL, float& outR) noexcept
         {
             const int pdSamp = juce::jlimit(1, static_cast<int>(sampleRate * 0.25), static_cast<int>(preDelayMs * 0.001 * sampleRate));
             float pdL = 0.0f, pdR = 0.0f;
@@ -497,11 +474,45 @@ namespace EnsembleX
         }
     };
 
+    // Full 6-Band Parametric Equalizer Settings (Synced with Quick LOW / MID / HIGH on GLOBAL)
+    struct MasterEqualizerSettings
+    {
+        bool enabled = true;
+
+        float hpCutoffHz = 24.0f;   // 20..2000 Hz
+        int hpPole = 0;             // 0=1-pole, 1=2-pole, 2=4-pole
+        float hpRes = 0.707f;
+
+        float lowFreqHz = 90.0f;
+        bool lowIsPeak = false;     // false=Low Shelf, true=Peak
+        float lowGainDb = 0.0f;     // -12..+12 dB
+
+        float lowMidFreqHz = 480.0f;
+        float lowMidQ = 1.1f;
+        float lowMidGainDb = 0.0f;  // -12..+12 dB
+
+        float highMidFreqHz = 2400.0f;
+        float highMidQ = 1.2f;
+        float highMidGainDb = 0.0f; // -12..+12 dB
+
+        float highFreqHz = 6500.0f;
+        bool highIsPeak = false;    // false=High Shelf, true=Peak
+        float highGainDb = 0.0f;    // -12..+12 dB
+
+        float lpCutoffHz = 19500.0f;// 1200..20000 Hz
+        int lpPole = 0;             // 0=1-pole, 1=2-pole, 2=4-pole
+        float lpRes = 0.707f;
+
+        float outputGain = 1.0f;    // 0.0..2.0
+    };
+
     struct DrumSlot
     {
         juce::String sampleId;
         juce::String sampleName { "EMPTY" };
-        SizeCategory size = SizeCategory::Medium;
+        int categoryIndex = 0;
+        juce::String categoryTag { "-" };
+        bool locked = false; // Slot Lock (stays untouched when Dice is rolled!)
         bool mute = false;
         bool solo = false;
         float volume = 0.85f;
@@ -510,35 +521,49 @@ namespace EnsembleX
         std::shared_ptr<const SampleBufferData> cachedAudio;
     };
 
+    // Dual Group Filter Modes (Exact match to user's photos!)
+    // Low Filter:  0=HP 1-pole, 1=HP 2-pole, 2=HP 4-pole, 3=Low Shelf
+    // High Filter: 0=LP 1-pole, 1=LP 2-pole, 2=LP 4-pole, 3=High Shelf
     struct DrumGroup
     {
         std::array<DrumSlot, kNumSlotsPerGroup> slots;
+        bool unloadedFromRam = false; // Controlled by Mini-Piano Load/Unload panel!
         bool mute = false;
         bool solo = false;
 
-        bool filterOn = false;
-        float cutoffHz = 14000.0f;
-        float resonance = 0.75f;
-        float shelfGainDb = 0.0f;
+        // Dual FILTER / SHELF
+        bool lowFilterOn = false;
+        int lowFilterMode = 0;       // 0..3
+        float lowFilterFreq = 120.0f;
+        float lowFilterGainRes = 0.0f; // -12..+12 dB for Shelf, or mapped to Res for HP
 
+        bool highFilterOn = false;
+        int highFilterMode = 1;      // 0..3
+        float highFilterFreq = 12000.0f;
+        float highFilterGainRes = 0.0f;
+
+        // Envelope
         bool envOn = false;
         float attackMs = 0.5f;
         float releaseMs = 650.0f;
 
+        // Big 3
         float groupPitch = 0.0f;
         bool unityOn = true;
         float unity = 0.78f;
         float groupVolume = 0.85f;
 
+        // Per-Group Mic Offsets
         float micClose = 1.0f;
         float micMid = 0.90f;
         float micFar = 0.75f;
         float micRoom = 0.65f;
 
+        // Group Creator Settings (with 4 individual Dice + 1 Master Dice!)
         int createNumInstruments = 4;
-        int createSizeFilter = 0;
-        int createRandomPitch = 4;
-        int createPanMode = 0;
+        int createUseIndex = 0;      // Index into dynamic UseFilterChoice list
+        int createPitchIdx = 5;      // Index into getPitchRandSpecs() (default +/- 5)
+        int createPanMode = 0;       // 0..7 (8 exact Panning modes)
     };
 
     struct RealismSettings
@@ -576,8 +601,12 @@ namespace EnsembleX
 
         FastBiquad toneLP;
         FastBiquad rrBell;
-        FastBiquad groupShelf;
-        bool useGroupShelf = false;
+        FastBiquad grpLow1, grpLow2;
+        FastBiquad grpHigh1, grpHigh2;
+        bool useGrpLow = false;
+        bool useGrpLow2 = false;
+        bool useGrpHigh = false;
+        bool useGrpHigh2 = false;
 
         uint64_t ageOrder = 0;
     };
