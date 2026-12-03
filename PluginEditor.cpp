@@ -1,9 +1,10 @@
 #include "PluginEditor.h"
+#include <initializer_list>
 
 using namespace EnsembleX;
 
 // =========================================================================
-// Multi-Style LookAndFeel (Classic-to-Modern Themes + WIDTH Center-Out Ring)
+// Multi-Style LookAndFeel (10 Classic-to-Modern Themes + WIDTH Center-Out)
 // =========================================================================
 
 void EnsembleLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height,
@@ -16,13 +17,11 @@ void EnsembleLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int 
     const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
     const bool isCenterOut = static_cast<bool>(slider.getProperties().getWithDefault("centerOut", false));
 
-    // Outer track arc
     juce::Path bgArc;
     bgArc.addCentredArc(cx, cy, radius + 3.2f, radius + 3.2f, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
     g.setColour(theme.sliderTrack);
     g.strokePath(bgArc, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    // Active value arc (ONLY WIDTH expands symmetrically from 12 o'clock Center-Out!)
     juce::Path valArc;
     if (isCenterOut)
     {
@@ -44,10 +43,8 @@ void EnsembleLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int 
     g.setColour(theme.accent);
     g.strokePath(valArc, juce::PathStrokeType(3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    // Knob Body styled per Classic-to-Modern Theme
     if (theme.style == ThemeVisualStyle::ClassicHardware)
     {
-        // Metallic / Analog Hardware Gradient Knob
         juce::ColourGradient grad(theme.knobFill.brighter(0.25f), cx - radius * 0.6f, cy - radius * 0.6f,
                                   theme.knobFill.darker(0.35f), cx + radius * 0.7f, cy + radius * 0.7f, false);
         g.setGradientFill(grad);
@@ -59,7 +56,6 @@ void EnsembleLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int 
     }
     else if (theme.style == ThemeVisualStyle::ModernFlat || theme.style == ThemeVisualStyle::NeonCyber)
     {
-        // Sleek Modern Flat / Neon Knob
         g.setColour(theme.knobFill);
         g.fillEllipse(cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
         g.setColour(theme.style == ThemeVisualStyle::NeonCyber ? theme.accent.withAlpha(0.75f) : theme.border);
@@ -67,7 +63,6 @@ void EnsembleLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int 
     }
     else
     {
-        // Paper Sketch / Blueprint Draft Ink Knob
         g.setColour(theme.border.withAlpha(0.14f));
         g.fillEllipse(cx - radius + 1.2f, cy - radius + 1.8f, radius * 2.0f, radius * 2.0f);
         g.setColour(theme.knobFill);
@@ -76,7 +71,6 @@ void EnsembleLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int 
         g.drawEllipse(cx - radius, cy - radius, radius * 2.0f, radius * 2.0f, 1.8f);
     }
 
-    // Pointer line
     juce::Path pointer;
     pointer.startNewSubPath(cx, cy - radius * 0.18f);
     pointer.lineTo(cx, cy - radius * 0.86f);
@@ -144,7 +138,7 @@ void EnsembleLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int 
             g.fillRoundedRectangle(railX, cy - 2.0f, std::max(0.0f, clampedPos - railX), 4.0f, 2.0f);
         }
 
-        juce::Rectangle<float> thumb(clampedPos - 4.5f, cy - 6.0f, 9.0f, 12.0f);
+        juce::Rectangle<float> thumb(clampedPos - 4.5f, cy - 5.5f, 9.0f, 11.0f);
         g.setColour(theme.knobFill);
         g.fillRoundedRectangle(thumb, 2.5f);
         g.setColour(theme.border);
@@ -196,8 +190,8 @@ void EnsembleLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton
 {
     const bool on = button.getToggleState();
     auto area = button.getLocalBounds().toFloat();
-    const float pillH = std::min(17.0f, area.getHeight() - 2.0f);
-    const float pillW = pillH * 1.95f;
+    const float pillH = std::min(16.0f, area.getHeight() - 2.0f);
+    const float pillW = pillH * 1.90f;
     juce::Rectangle<float> pill(area.getX() + 1.0f, area.getCentreY() - pillH * 0.5f, pillW, pillH);
 
     juce::Colour trackCol = on ? theme.accent : theme.sliderTrack;
@@ -206,27 +200,27 @@ void EnsembleLookAndFeel::drawToggleButton(juce::Graphics& g, juce::ToggleButton
     g.setColour(trackCol);
     g.fillRoundedRectangle(pill, pillH * 0.5f);
     g.setColour(theme.border);
-    g.drawRoundedRectangle(pill, pillH * 0.5f, 1.5f);
+    g.drawRoundedRectangle(pill, pillH * 0.5f, 1.4f);
 
-    const float d = pillH - 4.2f;
-    const float thumbX = on ? (pill.getRight() - d - 2.1f) : (pill.getX() + 2.1f);
+    const float d = pillH - 4.0f;
+    const float thumbX = on ? (pill.getRight() - d - 2.0f) : (pill.getX() + 2.0f);
     const float thumbY = pill.getCentreY() - d * 0.5f;
     g.setColour(theme.knobFill);
     g.fillEllipse(thumbX, thumbY, d, d);
     g.setColour(theme.border);
-    g.drawEllipse(thumbX, thumbY, d, d, 1.3f);
+    g.drawEllipse(thumbX, thumbY, d, d, 1.2f);
 
     const auto text = button.getButtonText();
     if (text.isNotEmpty())
     {
         g.setColour(theme.ink);
-        g.setFont(makeUIFont(10.0f, true));
-        g.drawText(text, area.withTrimmedLeft(pillW + 5.0f), juce::Justification::centredLeft);
+        g.setFont(makeUIFont(9.5f, true));
+        g.drawText(text, area.withTrimmedLeft(pillW + 4.0f), juce::Justification::centredLeft);
     }
 }
 
 // =========================================================================
-// VectorIconButton (Gear, EQ Wave, Mini Piano, Dice, Globe, Small ON Dot)
+// VectorIconButton
 // =========================================================================
 
 void VectorIconButton::paintButton(juce::Graphics& g, bool isHovered, bool isDown)
@@ -552,7 +546,7 @@ void AnimatedEnsembleKeyboard::mouseUp(const juce::MouseEvent&)
 }
 
 // =========================================================================
-// LoadUnloadPianoCard (Mini Piano Card to Load/Unload Groups from RAM)
+// LoadUnloadPianoCard
 // =========================================================================
 
 LoadUnloadPianoCard::LoadUnloadPianoCard(EnsembleXAudioProcessor& p) : proc(p)
@@ -820,7 +814,6 @@ void FullEqualizerPanel::paint(juce::Graphics& g)
     g.drawText("RESONANCE", 5 * colW, 254, colW, 14, juce::Justification::centred);
     g.drawText("GAIN",      6 * colW, 212, colW, 16, juce::Justification::centred);
 
-    // Clip LED Indicator right beside OUTPUT!
     const float clip = proc.outputClipLevel.load();
     const float ledX = static_cast<float>(6 * colW + colW / 2 - 28);
     const float ledY = 236.0f;
@@ -843,123 +836,256 @@ void FullEqualizerPanel::resized()
 
     place(hpCut,   0, 68, 60); hpPoleBtn.setBounds(0 * colW + (colW - 38) / 2, 152, 38, 22); place(hpRes, 0, 190, 60);
     place(lowFreq, 1, 68, 60); lowShapeBtn.setBounds(1 * colW + (colW - 44) / 2, 152, 44, 22); place(lowGain, 1, 190, 60);
-
-    place(lmFreq, 2, 68, 56, 12); lmBW.setBounds(2 * colW + 4, 148, 46, 46); place(lmGain, 2, 190, 56, 12);
-    place(hmFreq, 3, 68, 56, 12); hmBW.setBounds(3 * colW + 4, 148, 46, 46); place(hmGain, 3, 190, 56, 12);
-
-    place(hiFreq, 4, 68, 60); hiShapeBtn.setBounds(4 * colW + (colW - 44) / 2, 152, 44, 22); place(hiGain, 4, 190, 60);
-    place(lpCut,  5, 68, 60); lpPoleBtn.setBounds(5 * colW + (colW - 38) / 2, 152, 38, 22); place(lpRes, 5, 190, 60);
-
+    place(lmFreq,  2, 68, 56, 12); lmBW.setBounds(2 * colW + 4, 148, 46, 46); place(lmGain, 2, 190, 56, 12);
+    place(hmFreq,  3, 68, 56, 12); hmBW.setBounds(3 * colW + 4, 148, 46, 46); place(hmGain, 3, 190, 56, 12);
+    place(hiFreq,  4, 68, 60); hiShapeBtn.setBounds(4 * colW + (colW - 44) / 2, 152, 44, 22); place(hiGain, 4, 190, 60);
+    place(lpCut,   5, 68, 60); lpPoleBtn.setBounds(5 * colW + (colW - 38) / 2, 152, 38, 22); place(lpRes, 5, 190, 60);
     place(outGain, 6, 112, 92);
 }
 
 // =========================================================================
-// ManualDropZoneBox (SOURCE Page 5 Manual Drag & Drop Category Boxes)
+// CustomCategoryListPanel (Left Sidebar of Pro Split-View SOURCE Page)
 // =========================================================================
 
-ManualDropZoneBox::ManualDropZoneBox(int boxSlotIdx, bool isFxBox)
-    : boxIdx(boxSlotIdx), fxBox(isFxBox)
+CustomCategoryListPanel::CustomCategoryListPanel()
 {
-    titleEditor.setJustification(juce::Justification::centred);
-    titleEditor.setFont(makeUIFont(10.5f, true));
-    titleEditor.setReadOnly(isFxBox);
-    titleEditor.onReturnKey = [this] { if (onTitleRenamed) onTitleRenamed(boxIdx, titleEditor.getText()); };
-    titleEditor.onFocusLost = [this] { if (onTitleRenamed) onTitleRenamed(boxIdx, titleEditor.getText()); };
-    addAndMakeVisible(titleEditor);
-
     listBox.setModel(this);
-    listBox.setRowHeight(20);
-    addChildComponent(listBox); // Shown automatically when samples are added so empty Drag & Drop prompt stays visible!
-
-    countLabel.setFont(makeUIFont(9.0f, true));
-    countLabel.setJustificationType(juce::Justification::centredLeft);
-    addAndMakeVisible(countLabel);
-
-    addBtn.onClick = [this] { if (onAddClicked) onAddClicked(boxIdx); };
-    clrBtn.onClick = [this] { if (onClearClicked) onClearClicked(boxIdx); };
-    addAndMakeVisible(addBtn);
-    addAndMakeVisible(clrBtn);
+    listBox.setRowHeight(24);
+    addChildComponent(listBox);
 }
 
-void ManualDropZoneBox::setTheme(const EnsembleTheme& t)
+void CustomCategoryListPanel::setTheme(const EnsembleTheme& t)
 {
     theme = t;
-    titleEditor.setColour(juce::TextEditor::backgroundColourId, fxBox ? theme.accent.withAlpha(0.25f) : theme.panelAlt);
-    titleEditor.setColour(juce::TextEditor::textColourId, theme.ink);
-    titleEditor.setColour(juce::TextEditor::outlineColourId, theme.border.withAlpha(0.5f));
+    listBox.setColour(juce::ListBox::backgroundColourId, theme.knobFill);
+    listBox.setColour(juce::ListBox::outlineColourId, theme.border.withAlpha(0.55f));
+    repaint();
+}
+
+void CustomCategoryListPanel::setItems(const std::vector<Item>& newItems, int selectedCatIdxInPack)
+{
+    suppressCallback = true;
+    items = newItems;
+    listBox.setVisible(!items.empty());
+    listBox.updateContent();
+
+    int rowToSelect = -1;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i)
+        if (items[static_cast<size_t>(i)].catIdxInPack == selectedCatIdxInPack) { rowToSelect = i; break; }
+    if (rowToSelect < 0 && !items.empty()) rowToSelect = 0;
+
+    if (rowToSelect >= 0) listBox.selectRow(rowToSelect, false, true);
+    else                  listBox.deselectAllRows();
+    suppressCallback = false;
+    repaint();
+}
+
+int CustomCategoryListPanel::getSelectedCatIndexInPack() const
+{
+    const int row = listBox.getSelectedRow();
+    if (row >= 0 && row < static_cast<int>(items.size()))
+        return items[static_cast<size_t>(row)].catIdxInPack;
+    return -1;
+}
+
+void CustomCategoryListPanel::paint(juce::Graphics& g)
+{
+    auto b = getLocalBounds().toFloat().reduced(0.5f);
+    g.setColour(theme.knobFill);
+    g.fillRoundedRectangle(b, 4.0f);
+    g.setColour(theme.border.withAlpha(0.6f));
+    g.drawRoundedRectangle(b, 4.0f, 1.2f);
+
+    if (items.empty())
+    {
+        g.setColour(theme.inkMuted);
+        g.setFont(makeUIFont(9.5f, true));
+        g.drawFittedText("NO CATEGORIES YET\n\nTYPE NAME BELOW\n& CLICK + ADD", getLocalBounds().reduced(10), juce::Justification::centred, 5);
+    }
+}
+
+void CustomCategoryListPanel::resized()
+{
+    listBox.setBounds(getLocalBounds().reduced(2));
+}
+
+void CustomCategoryListPanel::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected)
+{
+    if (row < 0 || row >= static_cast<int>(items.size())) return;
+    const auto& it = items[static_cast<size_t>(row)];
+
+    if (selected)
+    {
+        g.setColour(theme.accent);
+        g.fillRoundedRectangle(2.0f, 1.0f, static_cast<float>(width) - 4.0f, static_cast<float>(height) - 2.0f, 4.0f);
+    }
+    const juce::Colour txtCol = selected ? (theme.isLightBg ? juce::Colours::white : juce::Colour(0xFF141414)) : theme.ink;
+    g.setColour(txtCol);
+    g.setFont(makeUIFont(10.5f, true));
+    g.drawText(it.name + "  (" + juce::String(it.sampleCount) + ")", 8, 0, width - 16, height, juce::Justification::centredLeft, true);
+}
+
+void CustomCategoryListPanel::selectedRowsChanged(int lastRowSelected)
+{
+    if (suppressCallback) return;
+    if (lastRowSelected >= 0 && lastRowSelected < static_cast<int>(items.size()) && onCategorySelected)
+        onCategorySelected(items[static_cast<size_t>(lastRowSelected)].catIdxInPack);
+}
+
+// =========================================================================
+// WideSampleWorkspace (Right Panel of Pro Split-View SOURCE Page)
+// =========================================================================
+
+WideSampleWorkspace::WideSampleWorkspace()
+{
+    listBox.setModel(this);
+    listBox.setRowHeight(24);
+    addChildComponent(listBox);
+
+    addWavsBtn.onClick   = [this] { if (onAddWavsClicked) onAddWavsClicked(); };
+    addFolderBtn.onClick = [this] { if (onAddFolderClicked) onAddFolderClicked(); };
+    clearAllBtn.onClick  = [this] { if (onClearAllClicked) onClearAllClicked(); };
+
+    addAndMakeVisible(addWavsBtn);
+    addAndMakeVisible(addFolderBtn);
+    addAndMakeVisible(clearAllBtn);
+}
+
+void WideSampleWorkspace::setTheme(const EnsembleTheme& t)
+{
+    theme = t;
     listBox.setColour(juce::ListBox::backgroundColourId, theme.knobFill);
     repaint();
 }
 
-void ManualDropZoneBox::setCategoryData(const juce::String& title, const std::vector<juce::File>& files)
+void WideSampleWorkspace::setData(bool hasActiveCategory, const juce::String& catTitle, const std::vector<SampleRow>& rows)
 {
-    titleEditor.setText(title, juce::dontSendNotification);
-    sampleFiles = files;
-    countLabel.setText(juce::String(files.size()) + " WAV", juce::dontSendNotification);
-    listBox.setVisible(!sampleFiles.empty());
+    hasCategory = hasActiveCategory;
+    headerTitle = catTitle;
+    sampleRows = rows;
+    listBox.setVisible(!sampleRows.empty());
     listBox.updateContent();
+    addWavsBtn.setEnabled(hasCategory);
+    addFolderBtn.setEnabled(hasCategory);
+    clearAllBtn.setEnabled(hasCategory && !sampleRows.empty());
     repaint();
 }
 
-void ManualDropZoneBox::filesDropped(const juce::StringArray& files, int, int)
+void WideSampleWorkspace::filesDropped(const juce::StringArray& files, int, int)
 {
     dragHover = false;
-    if (onFilesDroppedInBox) onFilesDroppedInBox(boxIdx, files);
+    if (onFilesDropped) onFilesDropped(files);
     repaint();
 }
 
-void ManualDropZoneBox::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected)
-{
-    if (row < 0 || row >= static_cast<int>(sampleFiles.size())) return;
-    if (selected)
-    {
-        g.setColour(theme.accent.withAlpha(0.25f));
-        g.fillRect(0, 0, width, height);
-    }
-    g.setColour(theme.ink);
-    g.setFont(makeUIFont(9.5f, selected));
-    g.drawText(sampleFiles[static_cast<size_t>(row)].getFileNameWithoutExtension(), 4, 0, width - 8, height, juce::Justification::centredLeft, true);
-}
-
-void ManualDropZoneBox::listBoxItemClicked(int row, const juce::MouseEvent&)
-{
-    if (row >= 0 && row < static_cast<int>(sampleFiles.size()) && onFileAudition)
-        onFileAudition(sampleFiles[static_cast<size_t>(row)]);
-}
-
-void ManualDropZoneBox::paint(juce::Graphics& g)
+void WideSampleWorkspace::paint(juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat().reduced(0.8f);
-    g.setColour(dragHover ? theme.accent.withAlpha(0.16f) : theme.panel);
-    g.fillRoundedRectangle(b, 6.0f);
+    g.setColour(dragHover ? theme.accent.withAlpha(0.14f) : theme.panel);
+    g.fillRoundedRectangle(b, 7.0f);
     g.setColour(dragHover ? theme.accent : theme.border);
-    g.drawRoundedRectangle(b, 6.0f, dragHover ? 2.4f : 1.5f);
+    g.drawRoundedRectangle(b, 7.0f, dragHover ? 2.4f : 1.7f);
 
-    if (sampleFiles.empty())
+    g.setColour(theme.ink);
+    g.setFont(makeUIFont(11.0f, true));
+    g.drawText(headerTitle, 10, 6, getWidth() - 20, 20, juce::Justification::centredLeft, true);
+
+    auto listArea = listBox.getBounds().toFloat();
+    g.setColour(theme.knobFill);
+    g.fillRoundedRectangle(listArea, 4.0f);
+    g.setColour(theme.border.withAlpha(0.55f));
+    g.drawRoundedRectangle(listArea, 4.0f, 1.2f);
+
+    if (sampleRows.empty())
     {
-        g.setColour(theme.inkMuted.withAlpha(0.75f));
-        g.setFont(makeUIFont(9.5f, true));
-        g.drawFittedText("DRAG & DROP\nWAVs / FOLDER\nHERE", listBox.getBounds().reduced(6), juce::Justification::centred, 3);
+        g.setColour(theme.inkMuted);
+        g.setFont(makeUIFont(11.0f, true));
+        const juce::String msg = hasCategory
+                                     ? "DRAG & DROP WAV / FLAC / AIFF FILES OR FOLDERS HERE\n\n(OR CLICK '+ ADD WAVs' / '+ ADD FOLDER' BELOW)"
+                                     : "1. CREATE OR SELECT A PACK ABOVE\n2. CLICK '+ ADD' ON THE LEFT TO CREATE A CATEGORY (e.g. KICK, SNARE)\n3. DRAG & DROP YOUR WAV SAMPLES HERE";
+        g.drawFittedText(msg, listBox.getBounds().reduced(16), juce::Justification::centred, 5);
     }
 }
 
-void ManualDropZoneBox::resized()
+void WideSampleWorkspace::resized()
 {
-    auto r = getLocalBounds().reduced(5);
-    titleEditor.setBounds(r.removeFromTop(24));
-    r.removeFromTop(3);
+    auto r = getLocalBounds().reduced(8);
+    r.removeFromTop(22);
     auto bottom = r.removeFromBottom(24);
-    r.removeFromBottom(3);
+    r.removeFromBottom(6);
     listBox.setBounds(r);
 
-    countLabel.setBounds(bottom.removeFromLeft(44));
-    clrBtn.setBounds(bottom.removeFromRight(36));
-    bottom.removeFromRight(3);
-    addBtn.setBounds(bottom);
+    addWavsBtn.setBounds(bottom.removeFromLeft(106));
+    bottom.removeFromLeft(6);
+    addFolderBtn.setBounds(bottom.removeFromLeft(114));
+    clearAllBtn.setBounds(bottom.removeFromRight(102));
+}
+
+void WideSampleWorkspace::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected)
+{
+    if (row < 0 || row >= static_cast<int>(sampleRows.size())) return;
+    const auto& sr = sampleRows[static_cast<size_t>(row)];
+
+    if (selected)
+    {
+        g.setColour(theme.accent.withAlpha(0.18f));
+        g.fillRect(0, 0, width, height);
+    }
+    g.setColour(theme.border.withAlpha(0.22f));
+    g.drawHorizontalLine(height - 1, 2.0f, static_cast<float>(width) - 2.0f);
+
+    // Play '>' button icon on left
+    juce::Rectangle<float> playBox(4.0f, 3.0f, 20.0f, static_cast<float>(height) - 6.0f);
+    g.setColour(theme.panelAlt);
+    g.fillRoundedRectangle(playBox, 3.0f);
+    g.setColour(theme.border);
+    g.drawRoundedRectangle(playBox, 3.0f, 1.0f);
+    juce::Path tri;
+    tri.addTriangle(playBox.getCentreX() - 3.0f, playBox.getCentreY() - 4.0f,
+                    playBox.getCentreX() - 3.0f, playBox.getCentreY() + 4.0f,
+                    playBox.getCentreX() + 4.0f, playBox.getCentreY());
+    g.setColour(theme.ink);
+    g.fillPath(tri);
+
+    // Sample name
+    g.setColour(theme.ink);
+    g.setFont(makeUIFont(10.5f, selected));
+    g.drawText(sr.name, 30, 0, width - 108, height, juce::Justification::centredLeft, true);
+
+    // Embedded status badge ([.ENX] vs [NEW])
+    juce::Rectangle<float> tagBox(static_cast<float>(width) - 74.0f, 4.0f, 42.0f, static_cast<float>(height) - 8.0f);
+    g.setColour(sr.embedded ? theme.accent2.withAlpha(0.25f) : theme.accent.withAlpha(0.22f));
+    g.fillRoundedRectangle(tagBox, 3.0f);
+    g.setColour(sr.embedded ? theme.accent2 : theme.accent);
+    g.setFont(makeUIFont(8.5f, true));
+    g.drawText(sr.embedded ? ".ENX" : "NEW", tagBox, juce::Justification::centred);
+
+    // Remove 'X' button on right
+    juce::Rectangle<float> delBox(static_cast<float>(width) - 26.0f, 3.0f, 20.0f, static_cast<float>(height) - 6.0f);
+    g.setColour(theme.panelAlt);
+    g.fillRoundedRectangle(delBox, 3.0f);
+    g.setColour(theme.border);
+    g.drawRoundedRectangle(delBox, 3.0f, 1.0f);
+    g.setColour(theme.ink);
+    g.setFont(makeUIFont(10.0f, true));
+    g.drawText("X", delBox, juce::Justification::centred);
+}
+
+void WideSampleWorkspace::listBoxItemClicked(int row, const juce::MouseEvent& e)
+{
+    if (row < 0 || row >= static_cast<int>(sampleRows.size())) return;
+    if (e.x >= listBox.getWidth() - 32)
+    {
+        if (onRemoveRow) onRemoveRow(row);
+    }
+    else
+    {
+        if (onAuditionUid) onAuditionUid(sampleRows[static_cast<size_t>(row)].uid);
+    }
 }
 
 // =========================================================================
-// Main Plugin Editor (ENSEMBLE X v1.0.3)
+// Main Plugin Editor (ENSEMBLE X v1.0.4)
 // =========================================================================
 
 EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProcessor& p)
@@ -1024,16 +1150,17 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
         }
         else if (id >= 2)
         {
-            const int fIdx = id - 2;
-            if (fIdx >= 0 && fIdx < static_cast<int>(listedPresetFiles.size()))
+            const int idx = id - 2;
+            if (idx >= 0 && idx < static_cast<int>(listedPresetIndices.size()))
             {
-                proc.loadPresetFile(listedPresetFiles[static_cast<size_t>(fIdx)]);
+                proc.loadEmbeddedPresetByIndex(listedPresetIndices[static_cast<size_t>(idx)]);
                 syncQuickEqSlidersFromProcessor();
                 fullEqualizerPanel.syncFromProcessor();
                 revModeBox.setSelectedId(proc.reverbMode.load() + 1, juce::dontSendNotification);
                 revOnBtn.setToggleState(proc.reverbOn.load(), juce::dontSendNotification);
                 driveOnDot.setToggleState(proc.driveOn.load(), juce::dontSendNotification);
                 widthOnDot.setToggleState(proc.widthOn.load(), juce::dontSendNotification);
+                monoBassBtn.setToggleState(proc.monoBassOn.load(), juce::dontSendNotification);
                 refreshGroupsPageFromState();
             }
         }
@@ -1041,16 +1168,15 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
     pageGlobal.addAndMakeVisible(globalPackBox);
     pageGlobal.addAndMakeVisible(globalPresetBox);
 
-    // Side Icon Toggles (Full 6-Band EQ & Mini-Piano RAM Load/Unload!)
     leftEqExpandBtn.onClick  = [this] { setFullEqVisible(!fullEqOpen); };
     rightPianoRamBtn.onClick = [this] { setLoadUnloadPianoVisible(!loadUnloadPianoOpen); };
     pageGlobal.addAndMakeVisible(leftEqExpandBtn);
     pageGlobal.addAndMakeVisible(rightPianoRamBtn);
 
-    loadUnloadPianoCard.onRamStateChanged = [this] { keyboardStrip.repaint(); };
+    loadUnloadPianoCard.onRamStateChanged  = [this] { keyboardStrip.repaint(); };
     fullEqualizerPanel.onQuickBandsChanged = [this] { syncQuickEqSlidersFromProcessor(); };
 
-    // Quick EQUALIZER (Direct LOW / MID / HIGH + DRIVE [ON dot] + WIDTH [ON dot, Center-Out] + VEL > VOL)
+    // Quick EQUALIZER + DRIVE + WIDTH (Center-Out) + VEL > VOL + MONO BASS (150Hz)
     eqQuickOnBtn.setToggleState(proc.masterEQ.enabled, juce::dontSendNotification);
     eqQuickOnBtn.onClick = [this] {
         proc.masterEQ.enabled = eqQuickOnBtn.getToggleState();
@@ -1077,14 +1203,18 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
     widthSlider.getProperties().set("centerOut", true); // ONLY WIDTH expands from 12 o'clock center-out!
     setupKnob(velVolSlider, 0.0, 1.0, 0.75);
 
+    monoBassBtn.setClickingTogglesState(true);
+    monoBassBtn.setToggleState(proc.monoBassOn.load(), juce::dontSendNotification);
+    monoBassBtn.onClick = [this] { proc.monoBassOn.store(monoBassBtn.getToggleState()); };
+
     driveAtt  = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "drive",  driveSlider);
     widthAtt  = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "width",  widthSlider);
     velVolAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "velVol", velVolSlider);
 
-    for (auto* c : std::initializer_list<juce::Component*>{ &eqQuickOnBtn, &quickLowSlider, &quickMidSlider, &quickHighSlider, &driveOnDot, &widthOnDot, &driveSlider, &widthSlider, &velVolSlider })
+    for (auto* c : std::initializer_list<juce::Component*>{ &eqQuickOnBtn, &quickLowSlider, &quickMidSlider, &quickHighSlider, &driveOnDot, &widthOnDot, &driveSlider, &widthSlider, &velVolSlider, &monoBassBtn })
         pageGlobal.addAndMakeVisible(c);
 
-    // MIXER (CLOSE / MID / FAR / ROOM + M/S only)
+    // MIXER (CLOSE / MID / FAR / ROOM + M/S)
     const char* micParamIds[4] = { "micClose", "micMid", "micFar", "micRoom" };
     const double micDefaults[4] = { 1.0, 0.72, 0.55, 0.45 };
     for (int m = 0; m < 4; ++m)
@@ -1129,17 +1259,16 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
     for (auto* c : std::initializer_list<juce::Component*>{ &revOnBtn, &revModeBox, &revMixSlider, &revPreSlider, &revSizeSlider, &revFilterSlider })
         pageGlobal.addAndMakeVisible(c);
 
-    // Add expandable cards ON TOP of pageGlobal
     pageGlobal.addChildComponent(loadUnloadPianoCard);
     pageGlobal.addChildComponent(fullEqualizerPanel);
 
     // =====================================================================
-    // PAGE 2: GROUPS (Lock, Dual Filter/Shelf, Globe Env/Unity, 4 Dice)
+    // PAGE 2: GROUPS (+ Per-Group PERFORM Bar!)
     // =====================================================================
     for (int s = 0; s < kNumSlotsPerGroup; ++s)
     {
         auto& r = slotRows[static_cast<size_t>(s)];
-        r.numLbl.setFont(makeUIFont(9.5f, true));
+        r.numLbl.setFont(makeUIFont(9.0f, true));
         r.numLbl.setJustificationType(juce::Justification::centred);
         r.numLbl.setText(juce::String(s + 1), juce::dontSendNotification);
 
@@ -1154,16 +1283,15 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
             {
                 const int idx = selId - 2;
                 if (idx >= 0 && idx < static_cast<int>(activeSlotCatalog.size()))
-                    proc.assignSlotSample(g, s, activeSlotCatalog[static_cast<size_t>(idx)].id);
+                    proc.assignSlotSample(g, s, activeSlotCatalog[static_cast<size_t>(idx)].uid);
             }
             refreshGroupsPageFromState();
         };
 
-        r.sizeTag.setFont(makeUIFont(8.5f, true));
+        r.sizeTag.setFont(makeUIFont(8.0f, true));
         r.sizeTag.setJustificationType(juce::Justification::centred);
 
         r.lockBtn.setClickingTogglesState(true);
-        r.lockBtn.setTooltip("Lock slot so Dice will not replace it");
         r.lockBtn.onClick = [this, s] {
             const juce::ScopedLock sl(proc.stateLock);
             proc.groups[static_cast<size_t>(proc.selectedGroup.load())].slots[static_cast<size_t>(s)].locked =
@@ -1205,7 +1333,7 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
             pageGroups.addAndMakeVisible(c);
     }
 
-    grpNameLabel.setFont(makeUIFont(11.5f, true));
+    grpNameLabel.setFont(makeUIFont(11.0f, true));
     grpNameLabel.setJustificationType(juce::Justification::centred);
     grpPrevBtn.onClick = [this] { proc.selectedGroup.store((proc.selectedGroup.load() - 1 + kTotalGroupBanks) % kTotalGroupBanks); refreshGroupsPageFromState(); keyboardStrip.repaint(); };
     grpNextBtn.onClick = [this] { proc.selectedGroup.store((proc.selectedGroup.load() + 1) % kTotalGroupBanks); refreshGroupsPageFromState(); keyboardStrip.repaint(); };
@@ -1220,6 +1348,43 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
     selectViaMidiBtn.onClick = [this] { proc.selectGroupViaMidi.store(selectViaMidiBtn.getToggleState()); };
 
     for (auto* c : std::initializer_list<juce::Component*>{ &grpPrevBtn, &grpNextBtn, &grpNameLabel, &grpMuteBtn, &grpSoloBtn, &grpClearBtn, &grpCopyBtn, &grpPasteBtn, &selectViaMidiBtn })
+        pageGroups.addAndMakeVisible(c);
+
+    // Per-Group PERFORM Bar (OFF | CRESC | SWELL | FLAM | ROLL | REPEAT + SYNC + RATE + DEPTH)
+    const char* perfLabels[6] = { "OFF", "CRESC", "SWELL", "FLAM", "ROLL", "REPEAT" };
+    for (int m = 0; m < 6; ++m)
+    {
+        auto& btn = perfModeBtns[static_cast<size_t>(m)];
+        btn.setButtonText(perfLabels[m]);
+        btn.onClick = [this, m] {
+            const int g = proc.selectedGroup.load();
+            {
+                const juce::ScopedLock sl(proc.stateLock);
+                proc.groups[static_cast<size_t>(g)].performMode = m;
+            }
+            for (int i = 0; i < 6; ++i)
+                perfModeBtns[static_cast<size_t>(i)].setToggleState(i == m, juce::dontSendNotification);
+        };
+        pageGroups.addAndMakeVisible(btn);
+    }
+
+    perfSyncBtn.onClick = [this] {
+        const juce::ScopedLock sl(proc.stateLock);
+        proc.groups[static_cast<size_t>(proc.selectedGroup.load())].performSync = perfSyncBtn.getToggleState();
+    };
+    const auto& rateNames = getPerformRateNames();
+    for (int i = 0; i < rateNames.size(); ++i)
+        perfRateBox.addItem(rateNames[i], i + 1);
+    perfRateBox.onChange = [this] {
+        const juce::ScopedLock sl(proc.stateLock);
+        proc.groups[static_cast<size_t>(proc.selectedGroup.load())].performRateIdx = std::max(0, perfRateBox.getSelectedId() - 1);
+    };
+    setupRailSlider(perfDepthSlider, 0.0, 1.0, 0.65);
+    perfDepthSlider.onValueChange = [this] {
+        const juce::ScopedLock sl(proc.stateLock);
+        proc.groups[static_cast<size_t>(proc.selectedGroup.load())].performDepth = static_cast<float>(perfDepthSlider.getValue());
+    };
+    for (auto* c : std::initializer_list<juce::Component*>{ &perfSyncBtn, &perfRateBox, &perfDepthSlider })
         pageGroups.addAndMakeVisible(c);
 
     // Dual FILTER / SHELF
@@ -1244,7 +1409,7 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
     highFilterFreq.onValueChange    = [this] { const juce::ScopedLock sl(proc.stateLock); proc.groups[static_cast<size_t>(proc.selectedGroup.load())].highFilterFreq    = static_cast<float>(highFilterFreq.getValue()); };
     highFilterGainRes.onValueChange = [this] { const juce::ScopedLock sl(proc.stateLock); proc.groups[static_cast<size_t>(proc.selectedGroup.load())].highFilterGainRes = static_cast<float>(highFilterGainRes.getValue()); };
 
-    // ENVELOPE with Global Globe Button
+    // ENVELOPE with Globe
     grpEnvOnBtn.onClick = [this] {
         const int g = proc.selectedGroup.load();
         { const juce::ScopedLock sl(proc.stateLock); proc.groups[static_cast<size_t>(g)].envOn = grpEnvOnBtn.getToggleState(); }
@@ -1267,7 +1432,7 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
         proc.applyEnvelopeToAllIfGlobal(g);
     };
 
-    // Center Big 3 + UNITY (ON dot + Globe) + 4 Mic Offsets
+    // Center Big 3 + UNITY (Dot + Globe) + 4 Mic Offsets
     unityOnDot.setClickingTogglesState(true);
     unityOnDot.onClick = [this] {
         const int g = proc.selectedGroup.load();
@@ -1304,7 +1469,7 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
     for (auto* c : std::initializer_list<juce::Component*>{ &lowFilterDot, &highFilterDot, &lowFilterTypeBox, &highFilterTypeBox, &lowFilterFreq, &lowFilterGainRes, &highFilterFreq, &highFilterGainRes, &grpEnvOnBtn, &envGlobeBtn, &grpAttSlider, &grpRelSlider, &unityOnDot, &unityGlobeBtn, &grpPitchSlider, &grpUnitySlider, &grpVolSlider })
         pageGroups.addAndMakeVisible(c);
 
-    // DRUM / PERC GROUP CREATOR (4 Individual Dice + Full Pitch/Pan Lists)
+    // DRUM / PERC GROUP CREATOR (No-Repeat Shuffle + 4 Individual Dice!)
     for (int i = 1; i <= 10; ++i) createNumBox.addItem("INSTRUMENTS: " + juce::String(i), i);
     const auto& pSpecs = getPitchRandSpecs();
     for (int i = 0; i < static_cast<int>(pSpecs.size()); ++i)
@@ -1336,139 +1501,206 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
         pageGroups.addAndMakeVisible(c);
 
     // =====================================================================
-    // PAGE 3: SOURCE (Custom Save Folder + 5 Manual Drop-Zone Boxes)
+    // PAGE 3: PRO SPLIT-VIEW SOURCE (.ENX MONOLITH BUILDER)
     // =====================================================================
-    chooseDataFolderBtn.onClick = [this] {
-        fileChooser = std::make_unique<juce::FileChooser>("Choose Custom Data Folder (Stores Presets & Packs)", proc.getActiveDataFolder());
-        fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-                                 [this](const juce::FileChooser& fc) {
-                                     auto f = fc.getResult();
-                                     if (f.isDirectory())
-                                     {
-                                         proc.setCustomDataFolder(f);
-                                         refreshDataFolderLabel();
-                                         refreshPackDropdowns();
-                                         refreshGlobalPresetDropdown();
-                                         refreshSourceDropZones();
-                                         refreshSlotComboChoices();
-                                     }
-                                 });
-    };
-    openDataFolderBtn.onClick = [this] { proc.openDataFolderInExplorer(); };
-    dataFolderPathLabel.setFont(makeUIFont(10.5f, true));
-    dataFolderPathLabel.setJustificationType(juce::Justification::centredLeft);
+    loadEnxBtn.onClick   = [this] { triggerLoadEnxFlow(); };
+    saveEnxBtn.setToggleState(true, juce::dontSendNotification);
+    saveEnxBtn.onClick   = [this] { triggerSaveEnxFlow(false); };
+    saveAsEnxBtn.onClick = [this] { triggerSaveEnxFlow(true); };
 
-    sourcePackBox.onChange = [this] { refreshSourceDropZones(); };
+    enxStatusBadge.setFont(makeUIFont(10.0f, true));
+    enxStatusBadge.setJustificationType(juce::Justification::centred);
+    enxFileNameLabel.setFont(makeUIFont(10.0f, true));
+    enxFileNameLabel.setJustificationType(juce::Justification::centredRight);
+
+    sourcePackBox.onChange = [this] { selectedCategoryIdxInPack = -1; refreshSourceWorkspace(); };
     newPackNameEditor.setTextToShowWhenEmpty("Pack Name (e.g. THAPPU)", juce::Colours::grey);
-    newPackNameEditor.setFont(makeUIFont(11.0f, true));
-    newPackBtn.onClick = [this] {
+    newPackNameEditor.setFont(makeUIFont(10.5f, true));
+    auto createPackAction = [this] {
         const int idx = proc.createNewUserPack(newPackNameEditor.getText());
         newPackNameEditor.clear();
+        selectedCategoryIdxInPack = -1;
         refreshPackDropdowns();
         sourcePackBox.setSelectedId(idx + 1, juce::dontSendNotification);
-        refreshSourceDropZones();
+        refreshSourceWorkspace();
         refreshSlotComboChoices();
+        refreshEnxStatusBanner();
     };
+    newPackBtn.onClick = createPackAction;
+    newPackNameEditor.onReturnKey = createPackAction;
+
     deletePackBtn.onClick = [this] {
         const int idx = sourcePackBox.getSelectedId() - 1;
         if (idx >= 0)
         {
             proc.deleteUserPack(idx);
+            selectedCategoryIdxInPack = -1;
             refreshPackDropdowns();
             refreshGlobalPresetDropdown();
-            refreshSourceDropZones();
+            refreshSourceWorkspace();
             refreshSlotComboChoices();
+            refreshEnxStatusBanner();
+        }
+    };
+    openBankDirBtn.onClick = [this] { proc.openCurrentBankFolderInExplorer(); };
+
+    // Section tabs: DRUMS | PERC | FX
+    auto setSection = [this](int sec) {
+        activeSourceSection = sec;
+        selectedCategoryIdxInPack = -1;
+        secDrumsBtn.setToggleState(sec == kSecDrums, juce::dontSendNotification);
+        secPercBtn.setToggleState(sec == kSecPerc, juce::dontSendNotification);
+        secFxBtn.setToggleState(sec == kSecFX, juce::dontSendNotification);
+        refreshSourceWorkspace();
+    };
+    secDrumsBtn.setToggleState(true, juce::dontSendNotification);
+    secDrumsBtn.onClick = [setSection] { setSection(kSecDrums); };
+    secPercBtn.onClick  = [setSection] { setSection(kSecPerc); };
+    secFxBtn.onClick    = [setSection] { setSection(kSecFX); };
+
+    categoryListPanel.onCategorySelected = [this](int catIdx) {
+        selectedCategoryIdxInPack = catIdx;
+        refreshSourceWorkspace();
+    };
+
+    catNameEditor.setTextToShowWhenEmpty("Category (e.g. KICK)", juce::Colours::grey);
+    catNameEditor.setFont(makeUIFont(10.0f, true));
+    auto addCatAction = [this] {
+        int pIdx = sourcePackBox.getSelectedId() - 1;
+        const int newCatIdx = proc.addCategoryToPack(pIdx, activeSourceSection, catNameEditor.getText());
+        catNameEditor.clear();
+        refreshPackDropdowns();
+        if (sourcePackBox.getSelectedId() <= 0 && !proc.userPacks.empty())
+            sourcePackBox.setSelectedId(1, juce::dontSendNotification);
+        selectedCategoryIdxInPack = newCatIdx;
+        refreshSourceWorkspace();
+        refreshSlotComboChoices();
+        refreshEnxStatusBanner();
+    };
+    addCatBtn.onClick = addCatAction;
+    catNameEditor.onReturnKey = addCatAction;
+
+    renameCatBtn.onClick = [this] {
+        const int pIdx = sourcePackBox.getSelectedId() - 1;
+        const int cIdx = categoryListPanel.getSelectedCatIndexInPack();
+        if (pIdx >= 0 && cIdx >= 0 && proc.renameCategoryInPack(pIdx, cIdx, catNameEditor.getText()))
+        {
+            catNameEditor.clear();
+            refreshSourceWorkspace();
+            refreshSlotComboChoices();
+            refreshEnxStatusBanner();
+        }
+    };
+    delCatBtn.onClick = [this] {
+        const int pIdx = sourcePackBox.getSelectedId() - 1;
+        const int cIdx = categoryListPanel.getSelectedCatIndexInPack();
+        if (pIdx >= 0 && cIdx >= 0)
+        {
+            proc.deleteCategoryFromPack(pIdx, cIdx);
+            selectedCategoryIdxInPack = -1;
+            refreshSourceWorkspace();
+            refreshSlotComboChoices();
+            refreshEnxStatusBanner();
         }
     };
 
-    modeDrumsBtn.setToggleState(true, juce::dontSendNotification);
-    modeDrumsBtn.onClick = [this] {
-        sourceShowingPerc = false;
-        modeDrumsBtn.setToggleState(true, juce::dontSendNotification);
-        modePercBtn.setToggleState(false, juce::dontSendNotification);
-        refreshSourceDropZones();
-    };
-    modePercBtn.onClick = [this] {
-        sourceShowingPerc = true;
-        modeDrumsBtn.setToggleState(false, juce::dontSendNotification);
-        modePercBtn.setToggleState(true, juce::dontSendNotification);
-        refreshSourceDropZones();
+    // Wide Sample Workspace Callbacks
+    auto ensureValidCategoryAndAdd = [this](const juce::StringArray& paths) {
+        if (paths.isEmpty()) return;
+        int pIdx = sourcePackBox.getSelectedId() - 1;
+        if (pIdx < 0 || proc.userPacks.empty())
+        {
+            pIdx = proc.createNewUserPack("MY PACK");
+            refreshPackDropdowns();
+            sourcePackBox.setSelectedId(pIdx + 1, juce::dontSendNotification);
+        }
+        int cIdx = categoryListPanel.getSelectedCatIndexInPack();
+        if (cIdx < 0)
+        {
+            // Auto-create a category named after dropped folder or default name if user drops directly!
+            juce::File firstF(paths[0]);
+            juce::String autoName = firstF.isDirectory() ? firstF.getFileName() : catNameEditor.getText();
+            cIdx = proc.addCategoryToPack(pIdx, activeSourceSection, autoName);
+            selectedCategoryIdxInPack = cIdx;
+        }
+        if (proc.addFilesToPackCategory(pIdx, cIdx, paths) > 0)
+        {
+            refreshSourceWorkspace();
+            refreshSlotComboChoices();
+            refreshEnxStatusBanner();
+        }
     };
 
-    for (auto* c : std::initializer_list<juce::Component*>{ &chooseDataFolderBtn, &openDataFolderBtn, &dataFolderPathLabel, &sourcePackBox, &newPackNameEditor, &newPackBtn, &deletePackBtn, &modeDrumsBtn, &modePercBtn })
+    sampleWorkspace.onFilesDropped = ensureValidCategoryAndAdd;
+    sampleWorkspace.onAuditionUid  = [this](const juce::String& uid) { proc.auditionSampleUidDirectlyFromUI(uid); };
+    sampleWorkspace.onRemoveRow    = [this](int rowIdx) {
+        const int pIdx = sourcePackBox.getSelectedId() - 1;
+        const int cIdx = categoryListPanel.getSelectedCatIndexInPack();
+        if (pIdx >= 0 && cIdx >= 0)
+        {
+            proc.removeSampleFromPackCategory(pIdx, cIdx, rowIdx);
+            refreshSourceWorkspace();
+            refreshSlotComboChoices();
+            refreshEnxStatusBanner();
+        }
+    };
+    sampleWorkspace.onAddWavsClicked = [this, ensureValidCategoryAndAdd] {
+        fileChooser = std::make_unique<juce::FileChooser>("Add WAV / AIFF / FLAC Samples", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+        fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                                 [ensureValidCategoryAndAdd](const juce::FileChooser& fc) {
+                                     juce::StringArray paths;
+                                     for (const auto& f : fc.getResults()) paths.add(f.getFullPathName());
+                                     ensureValidCategoryAndAdd(paths);
+                                 });
+    };
+    sampleWorkspace.onAddFolderClicked = [this, ensureValidCategoryAndAdd] {
+        fileChooser = std::make_unique<juce::FileChooser>("Add Sample Folder", juce::File());
+        fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                                 [ensureValidCategoryAndAdd](const juce::FileChooser& fc) {
+                                     auto f = fc.getResult();
+                                     if (f.isDirectory()) ensureValidCategoryAndAdd({ f.getFullPathName() });
+                                 });
+    };
+    sampleWorkspace.onClearAllClicked = [this] {
+        const int pIdx = sourcePackBox.getSelectedId() - 1;
+        const int cIdx = categoryListPanel.getSelectedCatIndexInPack();
+        if (pIdx >= 0 && cIdx >= 0)
+        {
+            proc.clearPackCategory(pIdx, cIdx);
+            refreshSourceWorkspace();
+            refreshSlotComboChoices();
+            refreshEnxStatusBanner();
+        }
+    };
+
+    for (auto* c : std::initializer_list<juce::Component*>{ &loadEnxBtn, &saveEnxBtn, &saveAsEnxBtn, &enxStatusBadge, &enxFileNameLabel, &sourcePackBox, &newPackNameEditor, &newPackBtn, &deletePackBtn, &openBankDirBtn, &secDrumsBtn, &secPercBtn, &secFxBtn, &categoryListPanel, &catNameEditor, &addCatBtn, &renameCatBtn, &delCatBtn, &sampleWorkspace })
         pageSource.addAndMakeVisible(c);
 
-    // 5 Manual Drop Zones (Boxes 0..3 = Drums 0..3 or Perc 4..7; Box 4 = IMPACTS/FX Cat 8)
-    for (int i = 0; i < 5; ++i)
-    {
-        dropZones[static_cast<size_t>(i)] = std::make_unique<ManualDropZoneBox>(i, i == 4);
-        auto* dz = dropZones[static_cast<size_t>(i)].get();
-
-        auto mapCat = [this](int boxIdx) -> int {
-            if (boxIdx == 4) return kFXCategoryIndex;
-            return (sourceShowingPerc ? 4 : 0) + boxIdx;
-        };
-
-        dz->onTitleRenamed = [this, mapCat](int boxIdx, const juce::String& newTitle) {
-            const int pIdx = sourcePackBox.getSelectedId() - 1;
-            if (pIdx >= 0)
-            {
-                proc.setPackCategoryName(pIdx, mapCat(boxIdx), newTitle);
-                refreshSlotComboChoices();
-            }
-        };
-        dz->onFilesDroppedInBox = [this, mapCat](int boxIdx, const juce::StringArray& paths) {
-            int pIdx = sourcePackBox.getSelectedId() - 1;
-            if (proc.addFilesToPackCategory(pIdx, mapCat(boxIdx), paths) > 0)
-            {
-                refreshPackDropdowns();
-                if (sourcePackBox.getSelectedId() <= 0 && !proc.userPacks.empty())
-                    sourcePackBox.setSelectedId(1, juce::dontSendNotification);
-                refreshSourceDropZones();
-                refreshSlotComboChoices();
-            }
-        };
-        dz->onAddClicked = [this, mapCat](int boxIdx) {
-            const int catIdx = mapCat(boxIdx);
-            fileChooser = std::make_unique<juce::FileChooser>("Add WAV / AIFF / FLAC Samples", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
-            fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
-                                     [this, catIdx](const juce::FileChooser& fc) {
-                                         juce::StringArray paths;
-                                         for (const auto& f : fc.getResults())
-                                             paths.add(f.getFullPathName());
-                                         if (!paths.isEmpty())
-                                         {
-                                             int pIdx = sourcePackBox.getSelectedId() - 1;
-                                             proc.addFilesToPackCategory(pIdx, catIdx, paths);
-                                             refreshPackDropdowns();
-                                             if (sourcePackBox.getSelectedId() <= 0 && !proc.userPacks.empty())
-                                                 sourcePackBox.setSelectedId(1, juce::dontSendNotification);
-                                             refreshSourceDropZones();
-                                             refreshSlotComboChoices();
-                                         }
-                                     });
-        };
-        dz->onClearClicked = [this, mapCat](int boxIdx) {
-            const int pIdx = sourcePackBox.getSelectedId() - 1;
-            if (pIdx >= 0)
-            {
-                proc.clearPackCategory(pIdx, mapCat(boxIdx));
-                refreshSourceDropZones();
-                refreshSlotComboChoices();
-            }
-        };
-        dz->onFileAudition = [this](const juce::File& f) { proc.auditionFileDirectlyFromUI(f); };
-
-        pageSource.addAndMakeVisible(dz);
-    }
-
-    // Creator Preset Manager
+    // Embedded Preset Manager (.enx)
     presetNameEditor.setText("NEW PRESET", juce::dontSendNotification);
-    presetNameEditor.setFont(makeUIFont(11.5f, true));
-    savePresetBtn.onClick = [this] { if (proc.saveNamedPreset(presetNameEditor.getText(), presetTargetPackBox.getText())) refreshGlobalPresetDropdown(); };
+    presetNameEditor.setFont(makeUIFont(11.0f, true));
+    savePresetBtn.onClick = [this] {
+        if (proc.saveEmbeddedPreset(presetNameEditor.getText(), presetTargetPackBox.getText()))
+        {
+            refreshGlobalPresetDropdown();
+            refreshEnxStatusBanner();
+        }
+    };
     overwritePresetBtn.setToggleState(true, juce::dontSendNotification);
-    overwritePresetBtn.onClick = [this] { if (proc.saveNamedPreset(presetNameEditor.getText(), presetTargetPackBox.getText())) refreshGlobalPresetDropdown(); };
-    deletePresetBtn.onClick = [this] { if (proc.deleteNamedPreset(presetNameEditor.getText(), presetTargetPackBox.getText())) refreshGlobalPresetDropdown(); };
+    overwritePresetBtn.onClick = [this] {
+        if (proc.saveEmbeddedPreset(presetNameEditor.getText(), presetTargetPackBox.getText()))
+        {
+            refreshGlobalPresetDropdown();
+            refreshEnxStatusBanner();
+        }
+    };
+    deletePresetBtn.onClick = [this] {
+        if (proc.deleteEmbeddedPreset(presetNameEditor.getText(), presetTargetPackBox.getText()))
+        {
+            refreshGlobalPresetDropdown();
+            refreshEnxStatusBanner();
+        }
+    };
 
     for (auto* c : std::initializer_list<juce::Component*>{ &presetNameEditor, &presetTargetPackBox, &savePresetBtn, &overwritePresetBtn, &deletePresetBtn })
         pageSource.addAndMakeVisible(c);
@@ -1501,14 +1733,13 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
     themeBox.onChange = [this] { applyTheme(themeBox.getSelectedId() - 1); };
 
     setDefaultThemeBtn.onClick = [this] {
-        const int idx = proc.activeThemeIndex.load();
-        proc.saveDefaultThemePreference(idx);
+        proc.saveDefaultThemePreference(proc.activeThemeIndex.load());
         setDefaultThemeBtn.setButtonText("SAVED!");
     };
 
-    scale75Btn.onClick  = [this] { applyUIScale(0); };
-    scale100Btn.onClick = [this] { applyUIScale(1); };
-    scale125Btn.onClick = [this] { applyUIScale(2); };
+    scale75Btn.onClick  = [this] { applyUIScale(0); proc.saveScalePreference(0); };
+    scale100Btn.onClick = [this] { applyUIScale(1); proc.saveScalePreference(1); };
+    scale125Btn.onClick = [this] { applyUIScale(2); proc.saveScalePreference(2); };
 
     settingsTitleLbl.setFont(makeUIFont(11.5f, true));
     settingsTitleLbl.setJustificationType(juce::Justification::centred);
@@ -1521,10 +1752,10 @@ EnsembleXAudioProcessorEditor::EnsembleXAudioProcessorEditor(EnsembleXAudioProce
     rootCanvas.addChildComponent(settingsPopover);
 
     // Initial Sync
-    refreshDataFolderLabel();
+    refreshEnxStatusBanner();
     refreshPackDropdowns();
     refreshGlobalPresetDropdown();
-    refreshSourceDropZones();
+    refreshSourceWorkspace();
     refreshSlotComboChoices();
     syncQuickEqSlidersFromProcessor();
     refreshGroupsPageFromState();
@@ -1578,7 +1809,7 @@ void EnsembleXAudioProcessorEditor::toggleSettingsPopover(bool show)
 {
     settingsOpen = show;
     settingsGearBtn.setToggleState(show, juce::dontSendNotification);
-    if (show) setDefaultThemeBtn.setButtonText("SET DEFAULT");
+    if (show) setDefaultThemeBtn.setButtonText(proc.activeThemeIndex.load() == proc.defaultThemeIndex.load() ? "DEFAULT" : "SET DEFAULT");
     settingsPopover.setVisible(show);
     if (show) settingsPopover.toFront(true);
     repaint();
@@ -1592,7 +1823,7 @@ void EnsembleXAudioProcessorEditor::setFullEqVisible(bool show)
     if (show) { fullEqualizerPanel.syncFromProcessor(); fullEqualizerPanel.toFront(true); }
 
     const bool showStd = !show;
-    for (auto* c : std::initializer_list<juce::Component*>{ &eqQuickOnBtn, &quickLowSlider, &quickMidSlider, &quickHighSlider, &driveOnDot, &widthOnDot, &driveSlider, &widthSlider, &velVolSlider, &revOnBtn, &revModeBox, &revMixSlider, &revPreSlider, &revSizeSlider, &revFilterSlider })
+    for (auto* c : std::initializer_list<juce::Component*>{ &eqQuickOnBtn, &quickLowSlider, &quickMidSlider, &quickHighSlider, &driveOnDot, &widthOnDot, &driveSlider, &widthSlider, &velVolSlider, &monoBassBtn, &revOnBtn, &revModeBox, &revMixSlider, &revPreSlider, &revSizeSlider, &revFilterSlider })
         c->setVisible(showStd);
     for (int m = 0; m < 4; ++m)
     {
@@ -1625,11 +1856,11 @@ void EnsembleXAudioProcessorEditor::applyTheme(int themeIdx)
     keyboardStrip.setTheme(t);
     loadUnloadPianoCard.setTheme(t);
     fullEqualizerPanel.setTheme(t);
+    categoryListPanel.setTheme(t);
+    sampleWorkspace.setTheme(t);
 
     for (auto* btn : { &leftEqExpandBtn, &rightPianoRamBtn, &driveOnDot, &widthOnDot, &lowFilterDot, &highFilterDot, &envGlobeBtn, &unityOnDot, &unityGlobeBtn, &diceNumBtn, &diceUseBtn, &dicePitchBtn, &dicePanBtn })
         btn->setTheme(t);
-    for (auto& dz : dropZones)
-        if (dz != nullptr) dz->setTheme(t);
 
     const juce::Colour comboText = (t.style == ThemeVisualStyle::ClassicHardware && t.knobFill.getBrightness() > 0.6f)
                                        ? juce::Colour(0xFF1A1A1A) : t.ink;
@@ -1647,6 +1878,7 @@ void EnsembleXAudioProcessorEditor::applyTheme(int themeIdx)
     lnf.setColour(juce::TextEditor::outlineColourId, t.border);
 
     setDefaultThemeBtn.setButtonText(themeIdx == proc.defaultThemeIndex.load() ? "DEFAULT" : "SET DEFAULT");
+    refreshEnxStatusBanner();
     sendLookAndFeelChange();
     repaint();
 }
@@ -1665,9 +1897,103 @@ void EnsembleXAudioProcessorEditor::applyUIScale(int scaleMode)
     setSize(static_cast<int>(kBaseW * factor), static_cast<int>(kBaseH * factor));
 }
 
-void EnsembleXAudioProcessorEditor::refreshDataFolderLabel()
+// =========================================================================
+// .ENX Single-File Monolith Save / Load Flows
+// =========================================================================
+
+void EnsembleXAudioProcessorEditor::triggerSaveEnxFlow(bool forceSaveAs)
 {
-    dataFolderPathLabel.setText("DATA FOLDER:  " + proc.getActiveDataFolder().getFullPathName(), juce::dontSendNotification);
+    if (!forceSaveAs && proc.currentEnxFile.existsAsFile())
+    {
+        juce::String err;
+        if (proc.saveMonolithEnx(proc.currentEnxFile, err))
+        {
+            refreshEnxStatusBanner();
+            refreshSourceWorkspace();
+        }
+        return;
+    }
+
+    juce::File startDir = proc.currentEnxFile.existsAsFile()
+                              ? proc.currentEnxFile.getParentDirectory()
+                              : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("ENSEMBLE_X_BANKS");
+    startDir.createDirectory();
+    juce::File suggested = startDir.getChildFile("MySoundbank.enx");
+
+    fileChooser = std::make_unique<juce::FileChooser>("Save Single-File ENSEMBLE X Soundbank (.enx)", suggested, "*.enx");
+    fileChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                             [this](const juce::FileChooser& fc) {
+                                 auto f = fc.getResult();
+                                 if (f != juce::File())
+                                 {
+                                     if (!f.hasFileExtension(".enx")) f = f.withFileExtension(".enx");
+                                     juce::String err;
+                                     if (proc.saveMonolithEnx(f, err))
+                                     {
+                                         refreshEnxStatusBanner();
+                                         refreshSourceWorkspace();
+                                     }
+                                 }
+                             });
+}
+
+void EnsembleXAudioProcessorEditor::triggerLoadEnxFlow()
+{
+    juce::File startDir = proc.currentEnxFile.existsAsFile()
+                              ? proc.currentEnxFile.getParentDirectory()
+                              : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("ENSEMBLE_X_BANKS");
+    fileChooser = std::make_unique<juce::FileChooser>("Load ENSEMBLE X Soundbank (.enx)", startDir, "*.enx");
+    fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                             [this](const juce::FileChooser& fc) {
+                                 auto f = fc.getResult();
+                                 if (f.existsAsFile())
+                                 {
+                                     juce::String err;
+                                     if (proc.loadMonolithEnx(f, err))
+                                     {
+                                         selectedCategoryIdxInPack = -1;
+                                         refreshEnxStatusBanner();
+                                         refreshPackDropdowns();
+                                         refreshGlobalPresetDropdown();
+                                         refreshSourceWorkspace();
+                                         refreshSlotComboChoices();
+                                         syncQuickEqSlidersFromProcessor();
+                                         fullEqualizerPanel.syncFromProcessor();
+                                         refreshGroupsPageFromState();
+                                         keyboardStrip.repaint();
+                                     }
+                                 }
+                             });
+}
+
+void EnsembleXAudioProcessorEditor::refreshEnxStatusBanner()
+{
+    const auto& t = lnf.getTheme();
+    const bool unsaved = proc.bankHasUnsavedChanges.load();
+    const bool hasFile = proc.currentEnxFile.existsAsFile();
+    const double mb = static_cast<double>(proc.lastSavedEnxBytes.load()) / (1024.0 * 1024.0);
+
+    if (!hasFile && !unsaved)
+    {
+        enxStatusBadge.setText("NEW BANK (EMPTY)", juce::dontSendNotification);
+        enxStatusBadge.setColour(juce::Label::backgroundColourId, t.panelAlt);
+        enxStatusBadge.setColour(juce::Label::textColourId, t.inkMuted);
+        enxFileNameLabel.setText("NO .ENX FILE SAVED YET", juce::dontSendNotification);
+    }
+    else if (unsaved)
+    {
+        enxStatusBadge.setText("* UNSAVED CHANGES", juce::dontSendNotification);
+        enxStatusBadge.setColour(juce::Label::backgroundColourId, t.accent.withAlpha(0.28f));
+        enxStatusBadge.setColour(juce::Label::textColourId, t.accent);
+        enxFileNameLabel.setText(hasFile ? proc.currentEnxFile.getFileName() : "CLICK 'SAVE / UPDATE .ENX'", juce::dontSendNotification);
+    }
+    else
+    {
+        enxStatusBadge.setText("SAVED (" + juce::String(mb, 1) + " MB)", juce::dontSendNotification);
+        enxStatusBadge.setColour(juce::Label::backgroundColourId, t.accent2.withAlpha(0.28f));
+        enxStatusBadge.setColour(juce::Label::textColourId, t.accent2);
+        enxFileNameLabel.setText(proc.currentEnxFile.getFileName(), juce::dontSendNotification);
+    }
 }
 
 void EnsembleXAudioProcessorEditor::refreshPackDropdowns()
@@ -1688,7 +2014,7 @@ void EnsembleXAudioProcessorEditor::refreshPackDropdowns()
         const auto& name = proc.userPacks[static_cast<size_t>(i)].name;
         globalPackBox.addItem("PACK: " + name, i + 2);
         presetTargetPackBox.addItem(name, i + 2);
-        sourcePackBox.addItem(name, i + 1);
+        sourcePackBox.addItem("PACK: " + name, i + 1);
         if (proc.activePackName.equalsIgnoreCase(name))
             selGlobalId = i + 2;
     }
@@ -1701,39 +2027,58 @@ void EnsembleXAudioProcessorEditor::refreshPackDropdowns()
 
 void EnsembleXAudioProcessorEditor::refreshGlobalPresetDropdown()
 {
-    listedPresetFiles = proc.getPresetsForActivePack();
+    const juce::ScopedLock sl(proc.stateLock);
+    listedPresetIndices = proc.getPresetIndicesForActivePack();
     globalPresetBox.clear(juce::dontSendNotification);
     globalPresetBox.addItem("DEFAULT", 1);
 
     int selId = 1;
-    for (int i = 0; i < static_cast<int>(listedPresetFiles.size()); ++i)
+    for (int i = 0; i < static_cast<int>(listedPresetIndices.size()); ++i)
     {
-        const auto disp = listedPresetFiles[static_cast<size_t>(i)].getFileNameWithoutExtension().toUpperCase();
-        globalPresetBox.addItem(disp, i + 2);
-        if (proc.currentPresetName.equalsIgnoreCase(disp)) selId = i + 2;
+        const auto& pr = proc.embeddedPresets[static_cast<size_t>(listedPresetIndices[static_cast<size_t>(i)])];
+        globalPresetBox.addItem(pr.name, i + 2);
+        if (proc.currentPresetName.equalsIgnoreCase(pr.name)) selId = i + 2;
     }
     globalPresetBox.setSelectedId(selId, juce::dontSendNotification);
 }
 
-void EnsembleXAudioProcessorEditor::refreshSourceDropZones()
+void EnsembleXAudioProcessorEditor::refreshSourceWorkspace()
 {
     const juce::ScopedLock sl(proc.stateLock);
     const int pIdx = sourcePackBox.getSelectedId() - 1;
-    const auto defNames = getDefaultCategoryNames();
 
-    for (int i = 0; i < 5; ++i)
+    std::vector<CustomCategoryListPanel::Item> catItems;
+    if (pIdx >= 0 && pIdx < static_cast<int>(proc.userPacks.size()))
     {
-        const int catIdx = (i == 4) ? kFXCategoryIndex : ((sourceShowingPerc ? 4 : 0) + i);
-        if (pIdx >= 0 && pIdx < static_cast<int>(proc.userPacks.size()))
+        const auto& pk = proc.userPacks[static_cast<size_t>(pIdx)];
+        for (int i = 0; i < static_cast<int>(pk.categories.size()); ++i)
         {
-            const auto& pk = proc.userPacks[static_cast<size_t>(pIdx)];
-            dropZones[static_cast<size_t>(i)]->setCategoryData(pk.categoryNames[static_cast<size_t>(catIdx)],
-                                                               pk.categoryFiles[static_cast<size_t>(catIdx)]);
+            const auto& c = pk.categories[static_cast<size_t>(i)];
+            if (c.keySection == activeSourceSection)
+                catItems.push_back({ i, c.name, static_cast<int>(c.sampleUids.size()) });
         }
-        else
+    }
+
+    categoryListPanel.setItems(catItems, selectedCategoryIdxInPack);
+    selectedCategoryIdxInPack = categoryListPanel.getSelectedCatIndexInPack();
+
+    if (pIdx >= 0 && pIdx < static_cast<int>(proc.userPacks.size()) &&
+        selectedCategoryIdxInPack >= 0 && selectedCategoryIdxInPack < static_cast<int>(proc.userPacks[static_cast<size_t>(pIdx)].categories.size()))
+    {
+        const auto& cat = proc.userPacks[static_cast<size_t>(pIdx)].categories[static_cast<size_t>(selectedCategoryIdxInPack)];
+        std::vector<WideSampleWorkspace::SampleRow> rows;
+        for (const auto& uid : cat.sampleUids)
         {
-            dropZones[static_cast<size_t>(i)]->setCategoryData(defNames[static_cast<size_t>(catIdx)], {});
+            auto it = proc.sampleRegistry.find(uid);
+            if (it != proc.sampleRegistry.end())
+                rows.push_back({ uid, it->second.displayName + it->second.fileExt, it->second.isEmbeddedInEnx() });
         }
+        const juce::String hdr = cat.name + "  —  " + juce::String(rows.size()) + " SAMPLES  (DRAG & DROP WAVs OR FOLDER)";
+        sampleWorkspace.setData(true, hdr, rows);
+    }
+    else
+    {
+        sampleWorkspace.setData(false, "NO CATEGORY SELECTED", {});
     }
 }
 
@@ -1759,7 +2104,7 @@ void EnsembleXAudioProcessorEditor::refreshSlotComboChoices()
                 {
                     const auto& e = activeSlotCatalog[static_cast<size_t>(i)];
                     if (e.packName.equalsIgnoreCase(pk.name))
-                        sub.addItem(i + 2, "[" + e.categoryLabel + "] " + e.displayName);
+                        sub.addItem(i + 2, "[" + e.categoryName + "] " + e.displayName);
                 }
                 if (sub.getNumItems() > 0)
                     rootMenu->addSubMenu(pk.name, sub);
@@ -1770,7 +2115,7 @@ void EnsembleXAudioProcessorEditor::refreshSlotComboChoices()
             for (int i = 0; i < static_cast<int>(activeSlotCatalog.size()); ++i)
             {
                 const auto& e = activeSlotCatalog[static_cast<size_t>(i)];
-                cb.addItem("[" + e.categoryLabel + "] " + e.displayName, i + 2);
+                cb.addItem("[" + e.categoryName + "] " + e.displayName, i + 2);
             }
         }
     }
@@ -1792,8 +2137,9 @@ void EnsembleXAudioProcessorEditor::refreshGroupsPageFromState()
     lastSeenSelectedGroup = gIdx;
 
     const auto& grp = proc.groups[static_cast<size_t>(gIdx)];
+    const bool isFxBank = (gIdx == kFXGroupIndex);
 
-    if (gIdx == kFXGroupIndex)
+    if (isFxBank)
         grpNameLabel.setText("C7..E8  (IMPACTS / FX)", juce::dontSendNotification);
     else
     {
@@ -1803,6 +2149,19 @@ void EnsembleXAudioProcessorEditor::refreshGroupsPageFromState()
 
     grpMuteBtn.setToggleState(grp.mute, juce::dontSendNotification);
     grpSoloBtn.setToggleState(grp.solo, juce::dontSendNotification);
+
+    // Sync Per-Group PERFORM Bar
+    for (int m = 0; m < 6; ++m)
+    {
+        perfModeBtns[static_cast<size_t>(m)].setToggleState(!isFxBank && grp.performMode == m, juce::dontSendNotification);
+        perfModeBtns[static_cast<size_t>(m)].setEnabled(!isFxBank);
+    }
+    perfSyncBtn.setToggleState(grp.performSync, juce::dontSendNotification);
+    perfSyncBtn.setEnabled(!isFxBank);
+    perfRateBox.setSelectedId(juce::jlimit(1, 6, grp.performRateIdx + 1), juce::dontSendNotification);
+    perfRateBox.setEnabled(!isFxBank);
+    perfDepthSlider.setValue(grp.performDepth, juce::dontSendNotification);
+    perfDepthSlider.setEnabled(!isFxBank);
 
     lowFilterDot.setToggleState(grp.lowFilterOn, juce::dontSendNotification);
     lowFilterTypeBox.setSelectedId(grp.lowFilterMode + 1, juce::dontSendNotification);
@@ -1828,7 +2187,7 @@ void EnsembleXAudioProcessorEditor::refreshGroupsPageFromState()
     grpMicOffSliders[2].setValue(grp.micFar,   juce::dontSendNotification);
     grpMicOffSliders[3].setValue(grp.micRoom,  juce::dontSendNotification);
 
-    // Dynamic Non-Repeating USE: Dropdown synced to active pack + white/black key!
+    // Dynamic Non-Repeating USE: Dropdown synced to unlimited custom categories!
     const auto useChoices = proc.getDynamicUseChoices(gIdx);
     createUseBox.clear(juce::dontSendNotification);
     for (int i = 0; i < static_cast<int>(useChoices.size()); ++i)
@@ -1846,13 +2205,13 @@ void EnsembleXAudioProcessorEditor::refreshGroupsPageFromState()
         const auto& slot = grp.slots[static_cast<size_t>(s)];
         auto& row = slotRows[static_cast<size_t>(s)];
 
-        row.numLbl.setText(gIdx == kFXGroupIndex ? fxDefs[static_cast<size_t>(s)].noteLabel : juce::String(s + 1), juce::dontSendNotification);
+        row.numLbl.setText(isFxBank ? fxDefs[static_cast<size_t>(s)].noteLabel : juce::String(s + 1), juce::dontSendNotification);
 
         int matchId = 1;
         if (slot.sampleId.isNotEmpty())
         {
             for (int i = 0; i < static_cast<int>(activeSlotCatalog.size()); ++i)
-                if (activeSlotCatalog[static_cast<size_t>(i)].id == slot.sampleId) { matchId = i + 2; break; }
+                if (activeSlotCatalog[static_cast<size_t>(i)].uid == slot.sampleId) { matchId = i + 2; break; }
         }
         row.sampleBox.setSelectedId(matchId, juce::dontSendNotification);
         row.sizeTag.setText(slot.categoryTag.substring(0, 6), juce::dontSendNotification);
@@ -1869,7 +2228,7 @@ void EnsembleXAudioProcessorEditor::refreshGroupsPageFromState()
 void EnsembleXAudioProcessorEditor::timerCallback()
 {
     keyboardStrip.tickAnimation();
-    if (fullEqOpen) fullEqualizerPanel.repaint(); // Updates Clip LED smoothly
+    if (fullEqOpen) fullEqualizerPanel.repaint();
 
     const float cpu = proc.cpuUsagePercent.load();
     const double ramMb = static_cast<double>(proc.loadedRamBytes.load()) / (1024.0 * 1024.0);
@@ -1890,7 +2249,6 @@ void EnsembleXAudioProcessorEditor::paint(juce::Graphics& g)
 
     g.fillAll(t.bg);
 
-    // Distinct Theme Background Textures (Classic vs Modern!)
     if (t.style == ThemeVisualStyle::PaperSketch)
     {
         g.setColour(t.border.withAlpha(0.045f));
@@ -1909,7 +2267,6 @@ void EnsembleXAudioProcessorEditor::paint(juce::Graphics& g)
     g.setColour(t.border);
     g.drawHorizontalLine(58, 0.0f, static_cast<float>(kBaseW));
 
-    // N6 Badge + Large ENSEMBLE X + Snug v1.0.3
     juce::Rectangle<float> badge(14.0f, 11.0f, 36.0f, 36.0f);
     g.setColour(t.style == ThemeVisualStyle::NeonCyber ? t.accent : t.ink);
     g.fillRoundedRectangle(badge, 6.0f);
@@ -1923,30 +2280,28 @@ void EnsembleXAudioProcessorEditor::paint(juce::Graphics& g)
 
     g.setColour(t.accent);
     g.setFont(makeUIFont(12.0f, true));
-    g.drawText("v1.0.3", 214, 24, 48, 18, juce::Justification::centredLeft);
+    g.drawText("v1.0.4", 214, 24, 48, 18, juce::Justification::centredLeft);
 
     const float panelRad = (t.style == ThemeVisualStyle::ModernFlat || t.style == ThemeVisualStyle::NeonCyber) ? 9.0f : 7.0f;
 
     if (currentPage == 0)
     {
-        // Decorative waveform behind PACK/DEFAULT
         g.setColour(t.border.withAlpha(0.16f));
-        const float midY = 126.0f;
+        const float midY = 124.0f;
         for (int i = 0; i < 64; ++i)
         {
             const float x = 24.0f + static_cast<float>(i) * 12.0f;
             if (x > 220.0f && x < 592.0f) continue;
             const float env = std::sin(static_cast<float>(i) * 0.25f) * std::cos(static_cast<float>(i) * 0.13f);
-            const float h = 8.0f + 38.0f * std::abs(env);
+            const float h = 8.0f + 36.0f * std::abs(env);
             g.drawLine(x, midY - h, x, midY + h, 1.3f);
         }
 
         if (!fullEqOpen)
         {
-            // Tightly spaced 3 Modules: EQUALIZER | MIXER | REVERB
-            juce::Rectangle<float> eqBox(14.0f, 198.0f, 254.0f, 294.0f);
-            juce::Rectangle<float> micBox(274.0f, 198.0f, 264.0f, 294.0f);
-            juce::Rectangle<float> revBox(544.0f, 198.0f, 254.0f, 294.0f);
+            juce::Rectangle<float> eqBox(14.0f, 194.0f, 254.0f, 298.0f);
+            juce::Rectangle<float> micBox(274.0f, 194.0f, 264.0f, 298.0f);
+            juce::Rectangle<float> revBox(544.0f, 194.0f, 254.0f, 298.0f);
 
             for (const auto& box : { eqBox, micBox, revBox })
             {
@@ -1963,45 +2318,55 @@ void EnsembleXAudioProcessorEditor::paint(juce::Graphics& g)
             g.drawText("REVERB",    revBox.withHeight(34.0f).withTrimmedRight(30.0f), juce::Justification::centred);
 
             g.setColour(t.inkMuted);
-            g.setFont(makeUIFont(10.0f, true));
-            g.drawText("LOW",       24, 326, 74, 16, juce::Justification::centred);
-            g.drawText("MID",      104, 326, 74, 16, juce::Justification::centred);
-            g.drawText("HIGH",     184, 326, 74, 16, juce::Justification::centred);
-            g.drawText("DRIVE",     24, 462, 74, 16, juce::Justification::centred);
-            g.drawText("WIDTH",    104, 462, 74, 16, juce::Justification::centred);
-            g.drawText("VEL > VOL",184, 462, 74, 16, juce::Justification::centred);
+            g.setFont(makeUIFont(9.5f, true));
+            g.drawText("LOW",       24, 304, 74, 14, juce::Justification::centred);
+            g.drawText("MID",      104, 304, 74, 14, juce::Justification::centred);
+            g.drawText("HIGH",     184, 304, 74, 14, juce::Justification::centred);
+            g.drawText("DRIVE",     24, 418, 74, 14, juce::Justification::centred);
+            g.drawText("WIDTH",    104, 418, 74, 14, juce::Justification::centred);
+            g.drawText("VEL > VOL",184, 418, 74, 14, juce::Justification::centred);
 
             const char* micNames[4] = { "CLOSE", "MID", "FAR", "ROOM" };
             for (int m = 0; m < 4; ++m)
-                g.drawText(micNames[m], 284 + m * 62, 234, 54, 16, juce::Justification::centred);
+                g.drawText(micNames[m], 284 + m * 62, 228, 54, 16, juce::Justification::centred);
 
-            g.drawText("MIX",       554, 314, 234, 16, juce::Justification::centred);
-            g.drawText("PRE DELAY", 554, 462,  74, 16, juce::Justification::centred);
-            g.drawText("SIZE",      634, 462,  74, 16, juce::Justification::centred);
-            g.drawText("FILTER",    714, 462,  74, 16, juce::Justification::centred);
+            g.drawText("MIX",       554, 308, 234, 16, juce::Justification::centred);
+            g.drawText("PRE DELAY", 554, 434,  74, 16, juce::Justification::centred);
+            g.drawText("SIZE",      634, 434,  74, 16, juce::Justification::centred);
+            g.drawText("FILTER",    714, 434,  74, 16, juce::Justification::centred);
         }
     }
     else if (currentPage == 1)
     {
-        juce::Rectangle<float> rack(14.0f, 64.0f, 784.0f, 248.0f);
+        juce::Rectangle<float> rack(14.0f, 62.0f, 784.0f, 214.0f);
         g.setColour(t.panel); g.fillRoundedRectangle(rack, panelRad);
         g.setColour(t.border); g.drawRoundedRectangle(rack, panelRad, 1.7f);
 
-        g.setColour(t.ink); g.setFont(makeUIFont(9.5f, true));
-        g.drawText("10 DRUM LAYERS", 22, 68, 220, 16, juce::Justification::centredLeft);
-        g.drawText("TAG",    294, 68, 42, 16, juce::Justification::centred);
-        g.drawText("L  M  S",340, 68, 66, 16, juce::Justification::centred);
-        g.drawText("VOLUME", 412, 68, 120, 16, juce::Justification::centred);
-        g.drawText("PAN",    540, 68, 120, 16, juce::Justification::centred);
-        g.drawText("TUNE",   668, 68, 120, 16, juce::Justification::centred);
+        g.setColour(t.ink); g.setFont(makeUIFont(9.0f, true));
+        g.drawText("10 DRUM LAYERS", 22, 65, 220, 14, juce::Justification::centredLeft);
+        g.drawText("TAG",    294, 65, 42, 14, juce::Justification::centred);
+        g.drawText("L  M  S",340, 65, 66, 14, juce::Justification::centred);
+        g.drawText("VOLUME", 412, 65, 120, 14, juce::Justification::centred);
+        g.drawText("PAN",    540, 65, 120, 14, juce::Justification::centred);
+        g.drawText("TUNE",   668, 65, 120, 14, juce::Justification::centred);
 
-        juce::Rectangle<float> midBar(14.0f, 318.0f, 784.0f, 32.0f);
+        juce::Rectangle<float> midBar(14.0f, 280.0f, 784.0f, 28.0f);
         g.setColour(t.panelAlt); g.fillRoundedRectangle(midBar, 6.0f);
         g.setColour(t.border); g.drawRoundedRectangle(midBar, 6.0f, 1.4f);
 
-        juce::Rectangle<float> bLeft(14.0f, 356.0f, 250.0f, 138.0f);
-        juce::Rectangle<float> bMid(270.0f, 356.0f, 272.0f, 138.0f);
-        juce::Rectangle<float> bRight(548.0f, 356.0f, 250.0f, 138.0f);
+        // Per-Group PERFORM Bar Background
+        juce::Rectangle<float> perfBar(14.0f, 312.0f, 784.0f, 30.0f);
+        g.setColour(t.panel); g.fillRoundedRectangle(perfBar, 6.0f);
+        g.setColour(t.border); g.drawRoundedRectangle(perfBar, 6.0f, 1.5f);
+
+        g.setColour(t.ink); g.setFont(makeUIFont(10.5f, true));
+        g.drawText("PERFORM", 22, 316, 62, 22, juce::Justification::centredLeft);
+        g.setColour(t.inkMuted); g.setFont(makeUIFont(9.0f, true));
+        g.drawText("DEPTH", 610, 316, 46, 22, juce::Justification::centredRight);
+
+        juce::Rectangle<float> bLeft(14.0f, 346.0f, 250.0f, 146.0f);
+        juce::Rectangle<float> bMid(270.0f, 346.0f, 272.0f, 146.0f);
+        juce::Rectangle<float> bRight(548.0f, 346.0f, 250.0f, 146.0f);
         for (const auto& box : { bLeft, bMid, bRight })
         {
             g.setColour(t.panel); g.fillRoundedRectangle(box, panelRad);
@@ -2014,52 +2379,54 @@ void EnsembleXAudioProcessorEditor::paint(juce::Graphics& g)
                                         : (isBlackPerc ? "PERC GROUP CREATOR" : "DRUM GROUP CREATOR");
 
         g.setColour(t.ink); g.setFont(makeUIFont(10.5f, true));
-        g.drawText("FILTER / SHELF", 20, 360, 152, 18, juce::Justification::centred);
-        g.drawText("ENVELOPE",      174, 360,  70, 18, juce::Justification::centredLeft);
+        g.drawText("FILTER / SHELF", 20, 350, 152, 18, juce::Justification::centred);
+        g.drawText("ENVELOPE",      174, 350,  70, 18, juce::Justification::centredLeft);
         g.drawText(creatorTitle,     bRight.withHeight(22.0f), juce::Justification::centred);
 
         g.setColour(t.border.withAlpha(0.28f));
-        g.drawVerticalLine(172, 364.0f, 488.0f);
+        g.drawVerticalLine(172, 354.0f, 486.0f);
 
         g.setColour(t.inkMuted); g.setFont(makeUIFont(8.5f, true));
-        g.drawText("FREQ",    24, 412, 66, 12, juce::Justification::centred);
-        g.drawText("GAIN/R",  24, 480, 66, 12, juce::Justification::centred);
-        g.drawText("FREQ",    98, 412, 66, 12, juce::Justification::centred);
-        g.drawText("GAIN/R",  98, 480, 66, 12, juce::Justification::centred);
-        g.drawText("ATTACK", 180, 424, 78, 12, juce::Justification::centred);
-        g.drawText("RELEASE",180, 480, 78, 12, juce::Justification::centred);
+        g.drawText("FREQ",    24, 408, 66, 12, juce::Justification::centred);
+        g.drawText("GAIN/R",  24, 478, 66, 12, juce::Justification::centred);
+        g.drawText("FREQ",    98, 408, 66, 12, juce::Justification::centred);
+        g.drawText("GAIN/R",  98, 478, 66, 12, juce::Justification::centred);
+        g.drawText("ATTACK", 180, 418, 78, 12, juce::Justification::centred);
+        g.drawText("RELEASE",180, 478, 78, 12, juce::Justification::centred);
 
-        g.drawText("PITCH",  276, 362, 82, 14, juce::Justification::centred);
-        g.drawText("UNITY",  362, 362, 68, 14, juce::Justification::centred);
-        g.drawText("VOLUME", 454, 362, 82, 14, juce::Justification::centred);
-        g.drawText("MIC OFFSET (CLOSE / MID / FAR / ROOM)", 274, 480, 264, 12, juce::Justification::centred);
+        g.drawText("PITCH",  276, 352, 82, 14, juce::Justification::centred);
+        g.drawText("UNITY",  362, 352, 68, 14, juce::Justification::centred);
+        g.drawText("VOLUME", 454, 352, 82, 14, juce::Justification::centred);
+        g.drawText("MIC OFFSET (CLOSE / MID / FAR / ROOM)", 274, 477, 264, 12, juce::Justification::centred);
     }
     else if (currentPage == 2)
     {
-        juce::Rectangle<float> dfBar(14.0f, 64.0f, 784.0f, 36.0f);
-        juce::Rectangle<float> pkBar(14.0f, 106.0f, 784.0f, 36.0f);
-        juce::Rectangle<float> pm(14.0f, 376.0f, 784.0f, 68.0f);
-        juce::Rectangle<float> rl(14.0f, 450.0f, 784.0f, 138.0f);
+        juce::Rectangle<float> bankBar(14.0f, 64.0f, 784.0f, 34.0f);
+        juce::Rectangle<float> pkBar(14.0f, 102.0f, 784.0f, 34.0f);
+        juce::Rectangle<float> leftCatPanel(14.0f, 142.0f, 236.0f, 250.0f);
+        juce::Rectangle<float> pm(14.0f, 398.0f, 784.0f, 48.0f);
+        juce::Rectangle<float> rl(14.0f, 452.0f, 784.0f, 138.0f);
 
-        for (const auto& box : { dfBar, pkBar })
+        for (const auto& box : { bankBar, pkBar })
         {
             g.setColour(t.panelAlt); g.fillRoundedRectangle(box, 6.0f);
             g.setColour(t.border); g.drawRoundedRectangle(box, 6.0f, 1.5f);
         }
-        for (const auto& box : { pm, rl })
+        for (const auto& box : { leftCatPanel, pm, rl })
         {
             g.setColour(t.panel); g.fillRoundedRectangle(box, panelRad);
             g.setColour(t.border); g.drawRoundedRectangle(box, panelRad, 1.7f);
         }
 
         g.setColour(t.ink); g.setFont(makeUIFont(10.5f, true));
-        g.drawText("CREATOR PRESET MANAGER (SAVES TO YOUR CHOSEN DATA FOLDER)", pm.withHeight(20.0f), juce::Justification::centred);
+        g.drawText("CATEGORIES (CUSTOM)", leftCatPanel.withHeight(22.0f), juce::Justification::centred);
+        g.drawText("PRESET MANAGER (EMBEDDED INSIDE .ENX SOUNDBANK)", pm.withHeight(18.0f), juce::Justification::centred);
         g.drawText("SINGLE-HIT REALISM ENGINE", rl.withHeight(20.0f), juce::Justification::centred);
 
         g.setColour(t.inkMuted); g.setFont(makeUIFont(9.0f, true));
         const char* rLabels[6] = { "FAKE RR PITCH", "FAKE RR TONE", "HUMANIZE MS", "RANDOM VOL", "START OFFSET", "VEL TO TONE" };
         for (int i = 0; i < 6; ++i)
-            g.drawText(rLabels[i], 30 + i * 126, 566, 118, 16, juce::Justification::centred);
+            g.drawText(rLabels[i], 30 + i * 126, 568, 118, 16, juce::Justification::centred);
     }
 }
 
@@ -2072,7 +2439,7 @@ void EnsembleXAudioProcessorEditor::resized()
     telemetryLabel.setBounds(530, 17, 224, 24);
     settingsGearBtn.setBounds(762, 11, 36, 36);
 
-    // --- Settings Popover (Themes + SET DEFAULT + 75% / 100% / 125%) ---
+    // --- Settings Popover ---
     settingsPopover.setBounds(556, 54, 242, 162);
     settingsTitleLbl.setBounds(8, 6, 226, 18);
     settingsThemeLbl.setBounds(12, 26, 218, 14);
@@ -2087,136 +2454,143 @@ void EnsembleXAudioProcessorEditor::resized()
     pageGlobal.setBounds(0, 0, kBaseW, kBaseH);
     pageGroups.setBounds(0, 0, kBaseW, kBaseH);
     pageSource.setBounds(0, 0, kBaseW, kBaseH);
-    keyboardStrip.setBounds(14, 502, 784, 88);
+    keyboardStrip.setBounds(14, 498, 784, 92);
 
     // --- PAGE 1: GLOBAL ---
-    globalPackBox.setBounds(316, 72, 180, 28);
-    globalPresetBox.setBounds(268, 112, 276, 38);
+    globalPackBox.setBounds(316, 70, 180, 26);
+    globalPresetBox.setBounds(268, 106, 276, 36);
 
-    leftEqExpandBtn.setBounds(16, 156, 36, 34);
-    rightPianoRamBtn.setBounds(760, 156, 36, 34);
-    loadUnloadPianoCard.setBounds(206, 106, 400, 84);
-    fullEqualizerPanel.setBounds(14, 198, 784, 294);
+    leftEqExpandBtn.setBounds(16, 154, 36, 34);
+    rightPianoRamBtn.setBounds(760, 154, 36, 34);
+    loadUnloadPianoCard.setBounds(206, 102, 400, 86);
+    fullEqualizerPanel.setBounds(14, 194, 784, 298);
 
-    // Quick EQUALIZER
-    eqQuickOnBtn.setBounds(210, 206, 42, 20);
-    quickLowSlider.setBounds(26, 250, 70, 74);
-    quickMidSlider.setBounds(106, 250, 70, 74);
-    quickHighSlider.setBounds(186, 250, 70, 74);
+    eqQuickOnBtn.setBounds(210, 202, 42, 20);
+    quickLowSlider.setBounds(29, 238, 64, 64);
+    quickMidSlider.setBounds(109, 238, 64, 64);
+    quickHighSlider.setBounds(189, 238, 64, 64);
 
-    driveOnDot.setBounds(52, 368, 16, 16);
-    widthOnDot.setBounds(132, 368, 16, 16);
-    driveSlider.setBounds(26, 386, 70, 74);
-    widthSlider.setBounds(106, 386, 70, 74);
-    velVolSlider.setBounds(186, 386, 70, 74);
+    driveOnDot.setBounds(54, 336, 14, 14);
+    widthOnDot.setBounds(134, 336, 14, 14);
+    driveSlider.setBounds(29, 352, 64, 64);
+    widthSlider.setBounds(109, 352, 64, 64);
+    velVolSlider.setBounds(189, 352, 64, 64);
+    monoBassBtn.setBounds(32, 452, 218, 28);
 
-    // MIXER
     for (int m = 0; m < 4; ++m)
     {
         const int mx = 284 + m * 62;
-        micFaders[static_cast<size_t>(m)].setBounds(mx + 12, 254, 30, 196);
-        micMuteBtns[static_cast<size_t>(m)].setBounds(mx + 2, 458, 24, 24);
-        micSoloBtns[static_cast<size_t>(m)].setBounds(mx + 28, 458, 24, 24);
+        micFaders[static_cast<size_t>(m)].setBounds(mx + 12, 248, 30, 198);
+        micMuteBtns[static_cast<size_t>(m)].setBounds(mx + 2, 454, 24, 24);
+        micSoloBtns[static_cast<size_t>(m)].setBounds(mx + 28, 454, 24, 24);
     }
 
-    // 20 REVERBS
-    revOnBtn.setBounds(740, 206, 42, 20);
-    revModeBox.setBounds(556, 244, 230, 28);
-    revMixSlider.setBounds(556, 288, 230, 24);
-    revPreSlider.setBounds(556, 386, 70, 74);
-    revSizeSlider.setBounds(636, 386, 70, 74);
-    revFilterSlider.setBounds(716, 386, 70, 74);
+    revOnBtn.setBounds(740, 202, 42, 20);
+    revModeBox.setBounds(556, 238, 230, 28);
+    revMixSlider.setBounds(556, 280, 230, 24);
+    revPreSlider.setBounds(558, 362, 66, 66);
+    revSizeSlider.setBounds(638, 362, 66, 66);
+    revFilterSlider.setBounds(718, 362, 66, 66);
 
     // --- PAGE 2: GROUPS ---
     for (int s = 0; s < kNumSlotsPerGroup; ++s)
     {
-        const int ry = 86 + s * 22;
+        const int ry = 81 + s * 19;
         auto& r = slotRows[static_cast<size_t>(s)];
-        r.numLbl.setBounds(18, ry, 22, 20);
-        r.playBtn.setBounds(41, ry, 20, 20);
-        r.sampleBox.setBounds(63, ry, 228, 20);
-        r.sizeTag.setBounds(294, ry, 42, 20);
-        r.lockBtn.setBounds(340, ry, 20, 20);
-        r.muteBtn.setBounds(362, ry, 20, 20);
-        r.soloBtn.setBounds(384, ry, 20, 20);
-        r.volSlider.setBounds(410, ry, 124, 20);
-        r.panSlider.setBounds(538, ry, 124, 20);
-        r.tuneSlider.setBounds(666, ry, 124, 20);
+        r.numLbl.setBounds(18, ry, 22, 17);
+        r.playBtn.setBounds(41, ry, 20, 17);
+        r.sampleBox.setBounds(63, ry, 228, 17);
+        r.sizeTag.setBounds(294, ry, 42, 17);
+        r.lockBtn.setBounds(340, ry, 20, 17);
+        r.muteBtn.setBounds(362, ry, 20, 17);
+        r.soloBtn.setBounds(384, ry, 20, 17);
+        r.volSlider.setBounds(410, ry, 124, 17);
+        r.panSlider.setBounds(538, ry, 124, 17);
+        r.tuneSlider.setBounds(666, ry, 124, 17);
     }
 
-    grpPrevBtn.setBounds(20, 323, 26, 22);
-    grpNameLabel.setBounds(48, 323, 186, 22);
-    grpNextBtn.setBounds(236, 323, 26, 22);
-    grpMuteBtn.setBounds(272, 323, 26, 22);
-    grpSoloBtn.setBounds(302, 323, 26, 22);
-    grpClearBtn.setBounds(342, 323, 62, 22);
-    grpCopyBtn.setBounds(410, 323, 62, 22);
-    grpPasteBtn.setBounds(478, 323, 62, 22);
-    selectViaMidiBtn.setBounds(632, 323, 158, 22);
+    grpPrevBtn.setBounds(20, 283, 24, 22);
+    grpNameLabel.setBounds(46, 283, 186, 22);
+    grpNextBtn.setBounds(234, 283, 24, 22);
+    grpMuteBtn.setBounds(266, 283, 24, 22);
+    grpSoloBtn.setBounds(294, 283, 24, 22);
+    grpClearBtn.setBounds(330, 283, 58, 22);
+    grpCopyBtn.setBounds(394, 283, 58, 22);
+    grpPasteBtn.setBounds(458, 283, 58, 22);
+    selectViaMidiBtn.setBounds(634, 283, 156, 22);
 
-    // Dual FILTER / SHELF + ENVELOPE
-    lowFilterDot.setBounds(20, 378, 14, 14);
-    lowFilterFreq.setBounds(36, 376, 42, 36);
-    lowFilterTypeBox.setBounds(22, 424, 70, 18);
-    lowFilterGainRes.setBounds(36, 444, 42, 36);
+    // Per-Group PERFORM Bar
+    for (int m = 0; m < 6; ++m)
+        perfModeBtns[static_cast<size_t>(m)].setBounds(88 + m * 60, 316, 56, 22);
+    perfSyncBtn.setBounds(456, 317, 68, 20);
+    perfRateBox.setBounds(528, 316, 74, 22);
+    perfDepthSlider.setBounds(658, 317, 130, 20);
 
-    highFilterDot.setBounds(96, 378, 14, 14);
-    highFilterFreq.setBounds(112, 376, 42, 36);
-    highFilterTypeBox.setBounds(98, 424, 70, 18);
-    highFilterGainRes.setBounds(112, 444, 42, 36);
+    // Bottom 3 Panels
+    lowFilterDot.setBounds(20, 372, 14, 14);
+    lowFilterFreq.setBounds(36, 370, 42, 38);
+    lowFilterTypeBox.setBounds(22, 420, 70, 18);
+    lowFilterGainRes.setBounds(36, 440, 42, 38);
 
-    envGlobeBtn.setBounds(240, 360, 18, 18);
-    grpEnvOnBtn.setBounds(178, 378, 34, 16);
-    grpAttSlider.setBounds(200, 384, 42, 38);
-    grpRelSlider.setBounds(200, 440, 42, 38);
+    highFilterDot.setBounds(96, 372, 14, 14);
+    highFilterFreq.setBounds(112, 370, 42, 38);
+    highFilterTypeBox.setBounds(98, 420, 70, 18);
+    highFilterGainRes.setBounds(112, 440, 42, 38);
 
-    // Center Big 3 + UNITY (Dot + Globe) + 4 Mic Offsets
-    unityOnDot.setBounds(354, 361, 14, 14);
-    unityGlobeBtn.setBounds(424, 359, 18, 18);
-    grpPitchSlider.setBounds(286, 378, 60, 56);
-    grpUnitySlider.setBounds(376, 378, 60, 56);
-    grpVolSlider.setBounds(466, 378, 60, 56);
+    envGlobeBtn.setBounds(240, 350, 18, 18);
+    grpEnvOnBtn.setBounds(178, 370, 34, 16);
+    grpAttSlider.setBounds(200, 376, 44, 40);
+    grpRelSlider.setBounds(200, 436, 44, 40);
+
+    unityOnDot.setBounds(354, 351, 14, 14);
+    unityGlobeBtn.setBounds(424, 349, 18, 18);
+    grpPitchSlider.setBounds(286, 370, 60, 58);
+    grpUnitySlider.setBounds(376, 370, 60, 58);
+    grpVolSlider.setBounds(466, 370, 60, 58);
 
     for (int m = 0; m < 4; ++m)
-        grpMicOffSliders[static_cast<size_t>(m)].setBounds(284 + m * 64, 438, 44, 40);
+        grpMicOffSliders[static_cast<size_t>(m)].setBounds(284 + m * 64, 434, 44, 42);
 
-    // DRUM / PERC GROUP CREATOR (4 Individual Dice + Master Button)
-    diceNumBtn.setBounds(556, 382, 22, 20);   createNumBox.setBounds(582, 382, 208, 20);
-    diceUseBtn.setBounds(556, 405, 22, 20);   createUseBox.setBounds(582, 405, 208, 20);
-    dicePitchBtn.setBounds(556, 428, 22, 20); createPitchBox.setBounds(582, 428, 208, 20);
-    dicePanBtn.setBounds(556, 451, 22, 20);   createPanBox.setBounds(582, 451, 208, 20);
-    createGroupDiceBtn.setBounds(556, 474, 234, 17);
+    diceNumBtn.setBounds(556, 372, 22, 20);   createNumBox.setBounds(582, 372, 208, 20);
+    diceUseBtn.setBounds(556, 396, 22, 20);   createUseBox.setBounds(582, 396, 208, 20);
+    dicePitchBtn.setBounds(556, 420, 22, 20); createPitchBox.setBounds(582, 420, 208, 20);
+    dicePanBtn.setBounds(556, 444, 22, 20);   createPanBox.setBounds(582, 444, 208, 20);
+    createGroupDiceBtn.setBounds(556, 468, 234, 20);
 
-    // --- PAGE 3: SOURCE ---
-    chooseDataFolderBtn.setBounds(22, 69, 152, 26);
-    openDataFolderBtn.setBounds(180, 69, 98, 26);
-    dataFolderPathLabel.setBounds(286, 69, 502, 26);
+    // --- PAGE 3: PRO SPLIT-VIEW SOURCE ---
+    loadEnxBtn.setBounds(20, 68, 88, 26);
+    saveEnxBtn.setBounds(114, 68, 148, 26);
+    saveAsEnxBtn.setBounds(268, 68, 78, 26);
+    enxStatusBadge.setBounds(354, 68, 168, 26);
+    enxFileNameLabel.setBounds(530, 68, 260, 26);
 
-    sourcePackBox.setBounds(22, 111, 156, 26);
-    newPackNameEditor.setBounds(184, 111, 166, 26);
-    newPackBtn.setBounds(356, 111, 96, 26);
-    deletePackBtn.setBounds(458, 111, 68, 26);
-    modeDrumsBtn.setBounds(540, 111, 122, 26);
-    modePercBtn.setBounds(666, 111, 122, 26);
+    sourcePackBox.setBounds(20, 106, 174, 26);
+    newPackNameEditor.setBounds(200, 106, 176, 26);
+    newPackBtn.setBounds(382, 106, 94, 26);
+    deletePackBtn.setBounds(482, 106, 48, 26);
+    openBankDirBtn.setBounds(650, 106, 140, 26);
 
-    // 5 Side-by-Side Manual Drop-Zone Boxes
-    const int boxW = 152;
-    const int boxGap = 6;
-    for (int i = 0; i < 5; ++i)
-        dropZones[static_cast<size_t>(i)]->setBounds(14 + i * (boxW + boxGap), 148, boxW, 222);
+    secDrumsBtn.setBounds(20, 166, 72, 24);
+    secPercBtn.setBounds(96, 166, 72, 24);
+    secFxBtn.setBounds(172, 166, 72, 24);
+    categoryListPanel.setBounds(20, 194, 224, 134);
+    catNameEditor.setBounds(20, 332, 224, 24);
+    addCatBtn.setBounds(20, 360, 74, 24);
+    renameCatBtn.setBounds(98, 360, 76, 24);
+    delCatBtn.setBounds(178, 360, 66, 24);
 
-    // Preset Manager
-    presetNameEditor.setBounds(26, 402, 240, 32);
-    presetTargetPackBox.setBounds(276, 402, 164, 32);
-    savePresetBtn.setBounds(452, 402, 110, 32);
-    overwritePresetBtn.setBounds(570, 402, 114, 32);
-    deletePresetBtn.setBounds(692, 402, 92, 32);
+    sampleWorkspace.setBounds(256, 142, 542, 250);
 
-    // Realism Knobs
-    rrPitchSlider.setBounds(44, 480, 86, 82);
-    rrToneSlider.setBounds(170, 480, 86, 82);
-    humanMsSlider.setBounds(296, 480, 86, 82);
-    randVolSlider.setBounds(422, 480, 86, 82);
-    startOffSlider.setBounds(548, 480, 86, 82);
-    velToneSlider.setBounds(674, 480, 86, 82);
+    presetNameEditor.setBounds(22, 417, 256, 24);
+    presetTargetPackBox.setBounds(284, 417, 150, 24);
+    savePresetBtn.setBounds(442, 417, 112, 24);
+    overwritePresetBtn.setBounds(560, 417, 112, 24);
+    deletePresetBtn.setBounds(678, 417, 112, 24);
+
+    rrPitchSlider.setBounds(44, 482, 86, 82);
+    rrToneSlider.setBounds(170, 482, 86, 82);
+    humanMsSlider.setBounds(296, 482, 86, 82);
+    randVolSlider.setBounds(422, 482, 86, 82);
+    startOffSlider.setBounds(548, 482, 86, 82);
+    velToneSlider.setBounds(674, 482, 86, 82);
 }

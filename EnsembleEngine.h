@@ -12,20 +12,42 @@
 
 namespace EnsembleX
 {
-    static constexpr int kNumDrumGroups = 15;          // 3 Octaves (FL C4, C5, C6; A# & B empty!)
-    static constexpr int kNumFXKeys = 10;              // 10 Red White Keys (FL C7..E8)
+    static constexpr int kNumDrumGroups = 15;            // 3 Octaves (FL C4, C5, C6; A# & B empty!)
+    static constexpr int kNumFXKeys = 10;                // 10 Red White Keys (FL C7..E8)
     static constexpr int kFXGroupIndex = kNumDrumGroups; // 15
     static constexpr int kTotalGroupBanks = kNumDrumGroups + 1; // 16
     static constexpr int kNumSlotsPerGroup = 10;
     static constexpr int kMaxVoices = 80;
     static constexpr int kNumReverbPresets = 20;
 
-    // 9 manual category buckets per Pack:
-    // 0..3 = DRUMS (White Keys: 4 custom-named categories, e.g. LOW/BIG, MEDIUM, SMALL, SNARE)
-    // 4..7 = PERC  (Black Keys: 4 custom-named categories, e.g. WOOD, HAND, METALS, SHAKEN)
-    // 8    = IMPACTS / FX (10 Red White Keys)
-    static constexpr int kNumPackCategories = 9;
-    static constexpr int kFXCategoryIndex = 8;
+    // Key sections for unlimited user-created custom categories
+    static constexpr int kSecDrums = 0; // White Keys
+    static constexpr int kSecPerc  = 1; // Black Keys
+    static constexpr int kSecFX    = 2; // 10 Red Keys
+
+    // Per-Group PERFORM Modes
+    enum PerformMode : int
+    {
+        PerfOff    = 0,
+        PerfCresc  = 1,
+        PerfSwell  = 2,
+        PerfFlam   = 3,
+        PerfRoll   = 4,
+        PerfRepeat = 5
+    };
+
+    inline const juce::StringArray& getPerformRateNames()
+    {
+        static const juce::StringArray names = { "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" };
+        return names;
+    }
+
+    inline double getPerformRateQuarterBeats(int rateIdx) noexcept
+    {
+        // Beat length in quarter notes for each rate index
+        static constexpr double beats[6] = { 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125 };
+        return beats[juce::jlimit(0, 5, rateIdx)];
+    }
 
     // Ultra-fast smooth analog soft-clipper (10x faster than std::tanh on low-end CPUs)
     inline float fastSoftClip(float x) noexcept
@@ -78,7 +100,7 @@ namespace EnsembleX
         return presets;
     }
 
-    // 8 Exact Panning Modes (matching In Session Audio photos)
+    // 8 Exact Panning Modes
     inline const juce::StringArray& getPanningModeNames()
     {
         static const juce::StringArray names = {
@@ -125,7 +147,6 @@ namespace EnsembleX
         int rightNote;
         const char* label;
         const char* roleName;
-        int defaultCatIndex; // 0..3 for white keys (Drums), 4..7 for black keys (Perc)
         juce::uint32 keyColourARGB;
         bool isBlackPair;
     };
@@ -134,25 +155,25 @@ namespace EnsembleX
     {
         static const std::array<GroupKeyPair, kNumDrumGroups> pairs = {{
             // Octave 1: FL C4 (A#4=58 & B4=59 EMPTY!)
-            { 48, 50, "C4 & D4",   "DRUM 1",  0, 0xFFC9734E, false },
-            { 52, 53, "E4 & F4",   "DRUM 2",  0, 0xFF63A69F, false },
-            { 55, 57, "G4 & A4",   "DRUM 3",  1, 0xFFC7A97B, false },
-            { 49, 51, "C#4 & D#4", "PERC 1",  4, 0xFFB05A3B, true  },
-            { 54, 56, "F#4 & G#4", "PERC 2",  5, 0xFF47857E, true  },
+            { 48, 50, "C4 & D4",   "DRUM 1",  0xFFC9734E, false },
+            { 52, 53, "E4 & F4",   "DRUM 2",  0xFF63A69F, false },
+            { 55, 57, "G4 & A4",   "DRUM 3",  0xFFC7A97B, false },
+            { 49, 51, "C#4 & D#4", "PERC 1",  0xFFB05A3B, true  },
+            { 54, 56, "F#4 & G#4", "PERC 2",  0xFF47857E, true  },
 
             // Octave 2: FL C5 (A#5=70 & B5=71 EMPTY!)
-            { 60, 62, "C5 & D5",   "DRUM 4",  1, 0xFFB87F4D, false },
-            { 64, 65, "E5 & F5",   "DRUM 5",  1, 0xFFE3BD59, false },
-            { 67, 69, "G5 & A5",   "DRUM 6",  2, 0xFF6CA5B5, false },
-            { 61, 63, "C#5 & D#5", "PERC 3",  5, 0xFF9C6638, true  },
-            { 66, 68, "F#5 & G#5", "PERC 4",  6, 0xFFC29A3A, true  },
+            { 60, 62, "C5 & D5",   "DRUM 4",  0xFFB87F4D, false },
+            { 64, 65, "E5 & F5",   "DRUM 5",  0xFFE3BD59, false },
+            { 67, 69, "G5 & A5",   "DRUM 6",  0xFF6CA5B5, false },
+            { 61, 63, "C#5 & D#5", "PERC 3",  0xFF9C6638, true  },
+            { 66, 68, "F#5 & G#5", "PERC 4",  0xFFC29A3A, true  },
 
             // Octave 3: FL C6 (A#6=82 & B6=83 EMPTY!)
-            { 72, 74, "C6 & D6",   "DRUM 7",  2, 0xFF7B93C9, false },
-            { 76, 77, "E6 & F6",   "DRUM 8",  2, 0xFFA37EB5, false },
-            { 79, 81, "G6 & A6",   "DRUM 9",  3, 0xFF83B376, false },
-            { 73, 75, "C#6 & D#6", "PERC 5",  6, 0xFF5D74AB, true  },
-            { 78, 80, "F#6 & G#6", "PERC 6",  7, 0xFF845E96, true  }
+            { 72, 74, "C6 & D6",   "DRUM 7",  0xFF7B93C9, false },
+            { 76, 77, "E6 & F6",   "DRUM 8",  0xFFA37EB5, false },
+            { 79, 81, "G6 & A6",   "DRUM 9",  0xFF83B376, false },
+            { 73, 75, "C#6 & D#6", "PERC 5",  0xFF5D74AB, true  },
+            { 78, 80, "F#6 & G#6", "PERC 6",  0xFF845E96, true  }
         }};
         return pairs;
     }
@@ -181,42 +202,58 @@ namespace EnsembleX
         return defs;
     }
 
-    inline std::array<juce::String, kNumPackCategories> getDefaultCategoryNames()
+    // Embedded or Disk-Backed Sample Reference (Survives original WAV deletion once saved to .enx!)
+    struct SampleBlobInfo
     {
-        return {
-            "LOW / BIG", "MEDIUM", "SMALL", "SNARE / EXTRA",
-            "WOOD", "HAND", "METALS", "SHAKEN",
-            "IMPACTS / FX"
-        };
-    }
+        juce::String uid;         // Unique immutable ID inside bank (e.g. "S_0001_kick.wav")
+        juce::String displayName; // Clean UI name without extension
+        juce::String fileExt;     // ".wav", ".flac", etc.
+        juce::File diskFile;      // Original disk path (used before saving into .enx)
+        int64_t enxByteOffset = -1; // >= 0 means embedded inside currently loaded .enx file!
+        int64_t enxByteSize = 0;
 
-    // Dynamic Non-Repeating USE: Choice (Single, Pair, or Any)
-    struct UseFilterChoice
+        bool isEmbeddedInEnx() const noexcept { return enxByteOffset >= 0 && enxByteSize > 0; }
+    };
+
+    struct CustomCategory
     {
-        juce::String label;
-        int mask = 0; // Bitmask over category indices 0..8
+        juce::String name;      // User-defined custom name (e.g. "KICK", "SNARE", "THAPPU HIGH")
+        int keySection = kSecDrums; // 0=DRUMS (White), 1=PERC (Black), 2=FX (Red)
+        std::vector<juce::String> sampleUids;
     };
 
     struct UserPack
     {
         juce::String name;
-        std::array<juce::String, kNumPackCategories> categoryNames = getDefaultCategoryNames();
-        std::array<std::vector<juce::File>, kNumPackCategories> categoryFiles;
+        std::vector<CustomCategory> categories; // Starts empty; user adds unlimited categories via + ADD!
+    };
+
+    struct EmbeddedPreset
+    {
+        juce::String name;
+        juce::String packName; // "ALL" or specific pack name
+        juce::String xmlData;  // Serialized <EnsembleXState> XML stored right inside the .enx file!
     };
 
     struct SampleEntry
     {
-        juce::String id;          // Full file path
+        juce::String uid;
         juce::String displayName;
-        juce::File file;
         juce::String packName;
-        int categoryIndex = 0;    // 0..3 Drums, 4..7 Perc, 8 FX
-        juce::String categoryLabel;
+        int keySection = kSecDrums;
+        juce::String categoryName;
+        bool isEmbedded = false;
+    };
+
+    struct UseFilterChoice
+    {
+        juce::String label;
+        juce::StringArray matchCategories; // Empty = Any category in this key section
     };
 
     struct SampleBufferData
     {
-        juce::String id;
+        juce::String uid;
         juce::AudioBuffer<float> buffer;
         double sampleRate = 44100.0;
         size_t memoryBytes() const
@@ -328,6 +365,14 @@ namespace EnsembleX
             b2 = (A * ((A + 1.0f) + (A - 1.0f) * c - twoSqrtA)) / a0;
             a1 = (2.0f * ((A - 1.0f) - (A + 1.0f) * c)) / a0;
             a2 = ((A + 1.0f) - (A - 1.0f) * c - twoSqrtA) / a0;
+        }
+
+        inline float processMono(float in) noexcept
+        {
+            const float out = b0 * in + z1L;
+            z1L = b1 * in - a1 * out + z2L;
+            z2L = b2 * in - a2 * out;
+            return out;
         }
 
         inline void processStereo(float& l, float& r) noexcept
@@ -474,45 +519,43 @@ namespace EnsembleX
         }
     };
 
-    // Full 6-Band Parametric Equalizer Settings (Synced with Quick LOW / MID / HIGH on GLOBAL)
     struct MasterEqualizerSettings
     {
         bool enabled = true;
 
-        float hpCutoffHz = 24.0f;   // 20..2000 Hz
-        int hpPole = 0;             // 0=1-pole, 1=2-pole, 2=4-pole
+        float hpCutoffHz = 24.0f;
+        int hpPole = 0;
         float hpRes = 0.707f;
 
         float lowFreqHz = 90.0f;
-        bool lowIsPeak = false;     // false=Low Shelf, true=Peak
-        float lowGainDb = 0.0f;     // -12..+12 dB
+        bool lowIsPeak = false;
+        float lowGainDb = 0.0f;
 
         float lowMidFreqHz = 480.0f;
         float lowMidQ = 1.1f;
-        float lowMidGainDb = 0.0f;  // -12..+12 dB
+        float lowMidGainDb = 0.0f;
 
         float highMidFreqHz = 2400.0f;
         float highMidQ = 1.2f;
-        float highMidGainDb = 0.0f; // -12..+12 dB
+        float highMidGainDb = 0.0f;
 
         float highFreqHz = 6500.0f;
-        bool highIsPeak = false;    // false=High Shelf, true=Peak
-        float highGainDb = 0.0f;    // -12..+12 dB
+        bool highIsPeak = false;
+        float highGainDb = 0.0f;
 
-        float lpCutoffHz = 19500.0f;// 1200..20000 Hz
-        int lpPole = 0;             // 0=1-pole, 1=2-pole, 2=4-pole
+        float lpCutoffHz = 19500.0f;
+        int lpPole = 0;
         float lpRes = 0.707f;
 
-        float outputGain = 1.0f;    // 0.0..2.0
+        float outputGain = 1.0f;
     };
 
     struct DrumSlot
     {
-        juce::String sampleId;
+        juce::String sampleId; // SampleBlobInfo::uid
         juce::String sampleName { "EMPTY" };
-        int categoryIndex = 0;
         juce::String categoryTag { "-" };
-        bool locked = false; // Slot Lock (stays untouched when Dice is rolled!)
+        bool locked = false;
         bool mute = false;
         bool solo = false;
         float volume = 0.85f;
@@ -521,24 +564,27 @@ namespace EnsembleX
         std::shared_ptr<const SampleBufferData> cachedAudio;
     };
 
-    // Dual Group Filter Modes (Exact match to user's photos!)
-    // Low Filter:  0=HP 1-pole, 1=HP 2-pole, 2=HP 4-pole, 3=Low Shelf
-    // High Filter: 0=LP 1-pole, 1=LP 2-pole, 2=LP 4-pole, 3=High Shelf
     struct DrumGroup
     {
         std::array<DrumSlot, kNumSlotsPerGroup> slots;
-        bool unloadedFromRam = false; // Controlled by Mini-Piano Load/Unload panel!
+        bool unloadedFromRam = false;
         bool mute = false;
         bool solo = false;
 
+        // Per-Group PERFORM (OFF / CRESC / SWELL / FLAM / ROLL / REPEAT) — Saved in Presets!
+        int performMode = PerfOff;   // 0..5
+        bool performSync = true;     // Host BPM Sync
+        int performRateIdx = 3;      // Default 1/16
+        float performDepth = 0.65f;  // Controls Cresc/Swell length, Flam gap, Roll/Repeat dynamics
+
         // Dual FILTER / SHELF
         bool lowFilterOn = false;
-        int lowFilterMode = 0;       // 0..3
+        int lowFilterMode = 0;
         float lowFilterFreq = 120.0f;
-        float lowFilterGainRes = 0.0f; // -12..+12 dB for Shelf, or mapped to Res for HP
+        float lowFilterGainRes = 0.0f;
 
         bool highFilterOn = false;
-        int highFilterMode = 1;      // 0..3
+        int highFilterMode = 1;
         float highFilterFreq = 12000.0f;
         float highFilterGainRes = 0.0f;
 
@@ -559,11 +605,27 @@ namespace EnsembleX
         float micFar = 0.75f;
         float micRoom = 0.65f;
 
-        // Group Creator Settings (with 4 individual Dice + 1 Master Dice!)
+        // Group Creator Settings
         int createNumInstruments = 4;
-        int createUseIndex = 0;      // Index into dynamic UseFilterChoice list
-        int createPitchIdx = 5;      // Index into getPitchRandSpecs() (default +/- 5)
-        int createPanMode = 0;       // 0..7 (8 exact Panning modes)
+        int createUseIndex = 0;
+        int createPitchIdx = 5;
+        int createPanMode = 0;
+    };
+
+    // Runtime state for Per-Group PERFORM (Audio Thread Only, Zero Allocations!)
+    struct GroupPerformRuntime
+    {
+        bool holding = false;
+        int heldNote = -1;
+        bool rightHandNext = false;
+        float baseVelocity = 0.90f;
+        int samplesUntilNextHit = 0;
+        int stepCount = 0;
+
+        bool flamPending = false;
+        int flamDelaySamples = 0;
+        bool flamMainRightHand = false;
+        float flamMainVelocity = 0.90f;
     };
 
     struct RealismSettings

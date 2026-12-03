@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "PluginProcessor.h"
 #include "EnsembleThemes.h"
+#include <functional>
 
 class EnsembleLookAndFeel : public juce::LookAndFeel_V4
 {
@@ -34,7 +35,6 @@ private:
     EnsembleTheme theme = getEnsembleThemes()[0];
 };
 
-// Reusable crisp vector icon button (Gear, EQ Wave, Mini Piano, Dice, Globe, Dot)
 class VectorIconButton : public juce::Button
 {
 public:
@@ -51,7 +51,6 @@ private:
     EnsembleTheme theme = getEnsembleThemes()[0];
 };
 
-// Floating Settings Popover (10 Classic-to-Modern Themes + SET DEFAULT + 75% / 100% / 125% Scale)
 class SettingsPopoverPanel : public juce::Component
 {
 public:
@@ -68,7 +67,6 @@ private:
     EnsembleTheme theme = getEnsembleThemes()[0];
 };
 
-// Interactive Animated 3-Octave (FL C4-C6, A# & B Empty) + 10 Red FX White Keys Keyboard
 class AnimatedEnsembleKeyboard : public juce::Component
 {
 public:
@@ -106,7 +104,6 @@ private:
     int findNoteAt(juce::Point<float> pt, int& outGroup) const;
 };
 
-// Mini-Piano Load/Unload RAM Group Panel (Toggled by Right Piano Icon on GLOBAL)
 class LoadUnloadPianoCard : public juce::Component
 {
 public:
@@ -127,7 +124,6 @@ private:
     void resized() override { rebuildLayout(); }
 };
 
-// Full 6-Band Parametric Equalizer + Output Gain + Clip LED Panel (Toggled by Left EQ Icon on GLOBAL)
 class FullEqualizerPanel : public juce::Component
 {
 public:
@@ -153,15 +149,46 @@ private:
     void initKnob(juce::Slider& s, double mn, double mx, double defV, double skewMid = -1.0);
 };
 
-// Manual Drag & Drop Category Box for SOURCE Page (5 side-by-side boxes!)
-class ManualDropZoneBox : public juce::Component,
-                          public juce::FileDragAndDropTarget,
-                          public juce::ListBoxModel
+// Pro Split-View Left Category List (Dynamic Unlimited Custom Categories!)
+class CustomCategoryListPanel : public juce::Component,
+                                public juce::ListBoxModel
 {
 public:
-    ManualDropZoneBox(int boxSlotIdx, bool isFxBox);
+    struct Item { int catIdxInPack; juce::String name; int sampleCount; };
+
+    CustomCategoryListPanel();
     void setTheme(const EnsembleTheme& t);
-    void setCategoryData(const juce::String& title, const std::vector<juce::File>& files);
+    void setItems(const std::vector<Item>& newItems, int selectedCatIdxInPack);
+    int getSelectedCatIndexInPack() const;
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+
+    int getNumRows() override { return static_cast<int>(items.size()); }
+    void paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) override;
+    void selectedRowsChanged(int lastRowSelected) override;
+
+    std::function<void(int)> onCategorySelected;
+
+private:
+    EnsembleTheme theme = getEnsembleThemes()[0];
+    juce::ListBox listBox;
+    std::vector<Item> items;
+    bool suppressCallback = false;
+};
+
+// Pro Split-View Right Wide Sample Workspace (Drag & Drop + Play '>' + Remove 'X')
+class WideSampleWorkspace : public juce::Component,
+                            public juce::FileDragAndDropTarget,
+                            public juce::ListBoxModel
+{
+public:
+    struct SampleRow { juce::String uid; juce::String name; bool embedded; };
+
+    WideSampleWorkspace();
+    void setTheme(const EnsembleTheme& t);
+    void setData(bool hasActiveCategory, const juce::String& catTitle, const std::vector<SampleRow>& rows);
+
     void paint(juce::Graphics& g) override;
     void resized() override;
 
@@ -170,28 +197,28 @@ public:
     void fileDragExit(const juce::StringArray&) override { dragHover = false; repaint(); }
     void filesDropped(const juce::StringArray& files, int, int) override;
 
-    int getNumRows() override { return static_cast<int>(sampleFiles.size()); }
+    int getNumRows() override { return static_cast<int>(sampleRows.size()); }
     void paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) override;
-    void listBoxItemClicked(int row, const juce::MouseEvent&) override;
+    void listBoxItemClicked(int row, const juce::MouseEvent& e) override;
 
-    std::function<void(int, const juce::String&)> onTitleRenamed;
-    std::function<void(int, const juce::StringArray&)> onFilesDroppedInBox;
-    std::function<void(int)> onAddClicked;
-    std::function<void(int)> onClearClicked;
-    std::function<void(const juce::File&)> onFileAudition;
+    std::function<void(const juce::StringArray&)> onFilesDropped;
+    std::function<void(const juce::String&)> onAuditionUid;
+    std::function<void(int)> onRemoveRow;
+    std::function<void()> onAddWavsClicked;
+    std::function<void()> onAddFolderClicked;
+    std::function<void()> onClearAllClicked;
 
 private:
-    int boxIdx = 0;
-    bool fxBox = false;
-    bool dragHover = false;
     EnsembleTheme theme = getEnsembleThemes()[0];
+    bool hasCategory = false;
+    bool dragHover = false;
+    juce::String headerTitle;
+    std::vector<SampleRow> sampleRows;
 
-    juce::TextEditor titleEditor;
     juce::ListBox listBox;
-    juce::Label countLabel;
-    juce::TextButton addBtn { "+ ADD" };
-    juce::TextButton clrBtn { "CLR" };
-    std::vector<juce::File> sampleFiles;
+    juce::TextButton addWavsBtn   { "+ ADD WAVs" };
+    juce::TextButton addFolderBtn { "+ ADD FOLDER" };
+    juce::TextButton clearAllBtn  { "CLEAR ALL" };
 };
 
 class EnsembleXAudioProcessorEditor : public juce::AudioProcessorEditor,
@@ -224,7 +251,7 @@ private:
     bool fullEqOpen = false;
     bool loadUnloadPianoOpen = false;
 
-    // --- Floating Settings Popover ---
+    // --- Settings Popover ---
     SettingsPopoverPanel settingsPopover;
     juce::Label settingsTitleLbl { {}, "SETTINGS" };
     juce::Label settingsThemeLbl { {}, "THEMES (CLASSIC TO MODERN)" };
@@ -244,28 +271,26 @@ private:
     // --- PAGE 1: GLOBAL ---
     juce::ComboBox globalPackBox;
     juce::ComboBox globalPresetBox;
-    std::vector<juce::File> listedPresetFiles;
+    std::vector<int> listedPresetIndices;
 
     VectorIconButton leftEqExpandBtn  { VectorIconButton::IconType::EqWave, "Full EQ" };
     VectorIconButton rightPianoRamBtn { VectorIconButton::IconType::MiniPiano, "RAM Load/Unload" };
     LoadUnloadPianoCard loadUnloadPianoCard;
     FullEqualizerPanel fullEqualizerPanel;
 
-    // Quick EQUALIZER + DRIVE + WIDTH (Center-Out) + VEL > VOL
     juce::ToggleButton eqQuickOnBtn { "" };
     juce::Slider quickLowSlider, quickMidSlider, quickHighSlider;
     VectorIconButton driveOnDot { VectorIconButton::IconType::SmallDot, "Drive ON" };
     VectorIconButton widthOnDot { VectorIconButton::IconType::SmallDot, "Width ON" };
     juce::Slider driveSlider, widthSlider, velVolSlider;
+    juce::TextButton monoBassBtn { "MONO BASS (150Hz)" }; // NEW v1.0.4!
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> driveAtt, widthAtt, velVolAtt;
 
-    // MIXER (CLOSE / MID / FAR / ROOM + M/S only)
     std::array<juce::Slider, 4> micFaders;
     std::array<juce::TextButton, 4> micMuteBtns;
     std::array<juce::TextButton, 4> micSoloBtns;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4> micAtts;
 
-    // 20 REVERBS
     juce::ToggleButton revOnBtn { "" };
     juce::ComboBox revModeBox;
     juce::Slider revMixSlider, revPreSlider, revSizeSlider, revFilterSlider;
@@ -298,7 +323,12 @@ private:
     juce::TextButton grpPasteBtn { "PASTE" };
     juce::ToggleButton selectViaMidiBtn { "SELECT VIA MIDI" };
 
-    // Dual FILTER / SHELF + ENVELOPE (with Globe)
+    // NEW v1.0.4: Per-Group PERFORM Bar (OFF | CRESC | SWELL | FLAM | ROLL | REPEAT + SYNC + RATE + DEPTH)
+    std::array<juce::TextButton, 6> perfModeBtns;
+    juce::ToggleButton perfSyncBtn { "SYNC" };
+    juce::ComboBox perfRateBox;
+    juce::Slider perfDepthSlider;
+
     VectorIconButton lowFilterDot  { VectorIconButton::IconType::SmallDot, "Low Filter" };
     VectorIconButton highFilterDot { VectorIconButton::IconType::SmallDot, "High Filter" };
     juce::ComboBox lowFilterTypeBox, highFilterTypeBox;
@@ -308,13 +338,11 @@ private:
     VectorIconButton envGlobeBtn { VectorIconButton::IconType::Globe, "Global Env" };
     juce::Slider grpAttSlider, grpRelSlider;
 
-    // Center Big 3 + UNITY (Dot + Globe) + 4 Mic Offsets
-    VectorIconButton unityOnDot   { VectorIconButton::IconType::SmallDot, "Unity ON" };
-    VectorIconButton unityGlobeBtn{ VectorIconButton::IconType::Globe, "Global Unity" };
+    VectorIconButton unityOnDot    { VectorIconButton::IconType::SmallDot, "Unity ON" };
+    VectorIconButton unityGlobeBtn { VectorIconButton::IconType::Globe, "Global Unity" };
     juce::Slider grpPitchSlider, grpUnitySlider, grpVolSlider;
     std::array<juce::Slider, 4> grpMicOffSliders;
 
-    // DRUM / PERC GROUP CREATOR (4 Individual Dice + Master CREATE GROUP!)
     VectorIconButton diceNumBtn   { VectorIconButton::IconType::Dice, "Dice Num" };
     VectorIconButton diceUseBtn   { VectorIconButton::IconType::Dice, "Dice Use" };
     VectorIconButton dicePitchBtn { VectorIconButton::IconType::Dice, "Dice Pitch" };
@@ -322,25 +350,37 @@ private:
     juce::ComboBox createNumBox, createUseBox, createPitchBox, createPanBox;
     juce::TextButton createGroupDiceBtn { "CREATE GROUP" };
 
-    // --- PAGE 3: SOURCE (Custom Save Folder + Manual 5 Drop Zones) ---
-    juce::TextButton chooseDataFolderBtn { "CHOOSE SAVE FOLDER" };
-    juce::TextButton openDataFolderBtn   { "OPEN FOLDER" };
-    juce::Label dataFolderPathLabel;
+    // --- PAGE 3: PRO SPLIT-VIEW SOURCE (.ENX MONOLITH BUILDER) ---
+    juce::TextButton loadEnxBtn   { "LOAD .ENX" };
+    juce::TextButton saveEnxBtn   { "SAVE / UPDATE .ENX" };
+    juce::TextButton saveAsEnxBtn { "SAVE AS..." };
+    juce::Label enxStatusBadge;
+    juce::Label enxFileNameLabel;
 
     juce::ComboBox sourcePackBox;
     juce::TextEditor newPackNameEditor;
-    juce::TextButton newPackBtn    { "+ NEW PACK" };
-    juce::TextButton deletePackBtn { "DELETE" };
-    juce::TextButton modeDrumsBtn  { "DRUMS (WHITE)" };
-    juce::TextButton modePercBtn   { "PERC (BLACK)" };
-    bool sourceShowingPerc = false; // false = Categories 0..3, true = Categories 4..7; Box 4 always Cat 8 (FX)
+    juce::TextButton newPackBtn       { "+ NEW PACK" };
+    juce::TextButton deletePackBtn    { "DEL" };
+    juce::TextButton openBankDirBtn   { "OPEN FOLDER" };
 
-    std::array<std::unique_ptr<ManualDropZoneBox>, 5> dropZones;
+    juce::TextButton secDrumsBtn { "DRUMS" };
+    juce::TextButton secPercBtn  { "PERC" };
+    juce::TextButton secFxBtn    { "FX" };
+    int activeSourceSection = EnsembleX::kSecDrums;
+    int selectedCategoryIdxInPack = -1;
 
-    // Creator Preset Manager
+    CustomCategoryListPanel categoryListPanel;
+    juce::TextEditor catNameEditor;
+    juce::TextButton addCatBtn    { "+ ADD" };
+    juce::TextButton renameCatBtn { "REN" };
+    juce::TextButton delCatBtn    { "DEL" };
+
+    WideSampleWorkspace sampleWorkspace;
+
+    // Embedded Preset Manager (.enx)
     juce::TextEditor presetNameEditor;
     juce::ComboBox presetTargetPackBox;
-    juce::TextButton savePresetBtn      { "SAVE" };
+    juce::TextButton savePresetBtn      { "SAVE PRESET" };
     juce::TextButton overwritePresetBtn { "OVERWRITE" };
     juce::TextButton deletePresetBtn    { "DELETE" };
 
@@ -358,10 +398,13 @@ private:
     void setLoadUnloadPianoVisible(bool show);
     void applyTheme(int themeIdx);
     void applyUIScale(int scaleMode);
-    void refreshDataFolderLabel();
+
+    void triggerSaveEnxFlow(bool forceSaveAs);
+    void triggerLoadEnxFlow();
+    void refreshEnxStatusBanner();
     void refreshPackDropdowns();
     void refreshGlobalPresetDropdown();
-    void refreshSourceDropZones();
+    void refreshSourceWorkspace();
     void refreshSlotComboChoices();
     void refreshGroupsPageFromState();
     void syncQuickEqSlidersFromProcessor();

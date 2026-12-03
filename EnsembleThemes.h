@@ -4,9 +4,9 @@
 
 enum class ThemeVisualStyle : int
 {
-    PaperSketch = 0,     // Hand-drawn ink parchment lines & double outlines
+    PaperSketch = 0,     // Hand-drawn ink parchment lines
     ClassicHardware = 1, // Beveled analog metal/wood hardware with metallic dials
-    ModernFlat = 2,      // Crisp minimalist flat UI with glowing accent rings
+    ModernFlat = 2,      // Crisp minimalist flat UI
     NeonCyber = 3,       // High-contrast futuristic neon glow
     TechnicalGrid = 4    // Architectural drafting grid lines
 };
@@ -66,7 +66,7 @@ inline const std::array<EnsembleTheme, 10>& getEnsembleThemes()
           juce::Colour(0xFF4CC3F7), juce::Colour(0xFFF2B949),
           juce::Colour(0xFF5E96C2), juce::Colour(0xFF142D45), juce::Colour(0xFF0A1826), false },
 
-        // 5: Modern Minimal Light (Clean Apple/Ableton White)
+        // 5: Modern Minimal Light (Clean White)
         { "Minimal White (Modern)", ThemeVisualStyle::ModernFlat,
           juce::Colour(0xFFF2F4F7), juce::Colour(0xFFFFFFFF), juce::Colour(0xFFE5E9F0),
           juce::Colour(0xFF181C24), juce::Colour(0xFF647082),
@@ -94,7 +94,7 @@ inline const std::array<EnsembleTheme, 10>& getEnsembleThemes()
           juce::Colour(0xFF00E5FF), juce::Colour(0xFFFF2E93),
           juce::Colour(0xFF35457A), juce::Colour(0xFF171B2E), juce::Colour(0xFF07080E), false },
 
-        // 9: Nordic Slate (Modern Soft Glass)
+        // 9: Nordic Frost (Modern Soft Glass)
         { "Nordic Frost (Modern)", ThemeVisualStyle::ModernFlat,
           juce::Colour(0xFFE6ECF2), juce::Colour(0xFFF4F7FA), juce::Colour(0xFFD5E0EA),
           juce::Colour(0xFF1B2735), juce::Colour(0xFF566B82),

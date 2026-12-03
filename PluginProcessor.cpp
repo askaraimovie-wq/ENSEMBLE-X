@@ -1,7 +1,18 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <unordered_set>
+#include <cstring>
+#include <tuple>
+#include <utility>
 
 using namespace EnsembleX;
+
+namespace
+{
+    static constexpr uint32_t kEnxMagic   = 0x34584E45u; // "ENX4" little-endian
+    static constexpr uint32_t kEnxVersion = 4u;
+    static constexpr int64_t  kEnxHeaderBytes = 24; // magic(4) + ver(4) + manifestOff(8) + manifestSize(8)
+}
 
 EnsembleXAudioProcessor::EnsembleXAudioProcessor()
     : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
@@ -21,9 +32,17 @@ EnsembleXAudioProcessor::EnsembleXAudioProcessor()
     formatManager.registerBasicFormats();
     loadBootstrapPreferences();
     activeThemeIndex.store(defaultThemeIndex.load());
-    loadPackConfigFromDisk();
-    rebuildCatalogFromPacks();
-    loadDefaultEmptyState();
+
+    // Auto-reconnect last used .enx soundbank if it still exists on disk
+    if (currentEnxFile.existsAsFile())
+    {
+        juce::String err;
+        loadMonolithEnx(currentEnxFile, err);
+    }
+    else
+    {
+        loadDefaultEmptyState();
+    }
 }
 
 EnsembleXAudioProcessor::~EnsembleXAudioProcessor()
@@ -70,14 +89,21 @@ void EnsembleXAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerB
     farMicLP.reset();
     farMicHP.reset();
     masterRevHP.reset();
+    monoBassSideHP1.reset();
+    monoBassSideHP2.reset();
     eqHP1.reset(); eqHP2.reset();
     eqLow.reset(); eqLowMid.reset(); eqHighMid.reset(); eqHigh.reset();
     eqLP1.reset(); eqLP2.reset();
 
-    closePunchEQ.setPeakEQ(140.0f, 0.9f, 2.2f, static_cast<float>(currentSampleRate));
-    midMicLP.setLowPass(8800.0f, 0.7f, static_cast<float>(currentSampleRate));
-    farMicLP.setLowPass(5200.0f, 0.7f, static_cast<float>(currentSampleRate));
-    farMicHP.setHighPass(130.0f, 0.7f, static_cast<float>(currentSampleRate));
+    const float srF = static_cast<float>(currentSampleRate);
+    closePunchEQ.setPeakEQ(140.0f, 0.9f, 2.2f, srF);
+    midMicLP.setLowPass(8800.0f, 0.7f, srF);
+    farMicLP.setLowPass(5200.0f, 0.7f, srF);
+    farMicHP.setHighPass(130.0f, 0.7f, srF);
+
+    // 4th-order 150 Hz Side-Channel High-Pass -> Clean Phase-Coherent Mono Bass below 150 Hz
+    monoBassSideHP1.setHighPass(150.0f, 0.7071f, srF);
+    monoBassSideHP2.setHighPass(150.0f, 0.7071f, srF);
 
     masterEqDirty.store(true);
     lastAppliedRevMode = -1;
@@ -86,6 +112,8 @@ void EnsembleXAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerB
 
     for (auto& v : voices)
         v.active = false;
+    for (auto& pr : perfRuntime)
+        pr = GroupPerformRuntime{};
 }
 
 void EnsembleXAudioProcessor::releaseResources()
@@ -94,6 +122,8 @@ void EnsembleXAudioProcessor::releaseResources()
     farMicDelay.clear();
     roomMicReverb.clear();
     masterReverb.clear();
+    for (auto& pr : perfRuntime)
+        pr = GroupPerformRuntime{};
 }
 
 void EnsembleXAudioProcessor::updateMasterEqFilters()
@@ -145,8 +175,16 @@ void EnsembleXAudioProcessor::triggerNoteFromUI(int midiNote, float velocity)
 
 void EnsembleXAudioProcessor::releaseNoteFromUI(int midiNote)
 {
-    if (midiNote >= 0 && midiNote < 128)
-        midiKeyDown[static_cast<size_t>(midiNote)].store(0);
+    if (midiNote < 0 || midiNote >= 128) return;
+    midiKeyDown[static_cast<size_t>(midiNote)].store(0);
+
+    int start1, size1, start2, size2;
+    triggerFifo.prepareToWrite(1, start1, size1, start2, size2);
+    if (size1 > 0)
+    {
+        triggerBuffer[static_cast<size_t>(start1)] = { 3, midiNote, -1, 0.0f };
+        triggerFifo.finishedWrite(1);
+    }
 }
 
 void EnsembleXAudioProcessor::auditionSlotFromUI(int groupIdx, int slotIdx)
@@ -162,10 +200,10 @@ void EnsembleXAudioProcessor::auditionSlotFromUI(int groupIdx, int slotIdx)
     }
 }
 
-void EnsembleXAudioProcessor::auditionFileDirectlyFromUI(const juce::File& file)
+void EnsembleXAudioProcessor::auditionSampleUidDirectlyFromUI(const juce::String& uid)
 {
-    if (!file.existsAsFile()) return;
-    auto audio = getOrLoadSample(file.getFullPathName());
+    if (uid.isEmpty()) return;
+    auto audio = loadSampleAudio(uid);
     if (audio == nullptr) return;
     {
         const juce::ScopedLock sl(stateLock);
@@ -178,6 +216,28 @@ void EnsembleXAudioProcessor::auditionFileDirectlyFromUI(const juce::File& file)
         triggerBuffer[static_cast<size_t>(start1)] = { 2, 0, 0, 0.90f };
         triggerFifo.finishedWrite(1);
     }
+}
+
+// =========================================================================
+// Per-Group PERFORM Timing & Voice Spawning
+// =========================================================================
+
+int EnsembleXAudioProcessor::computePerformIntervalSamples(const DrumGroup& grp) const
+{
+    double intervalSec = 0.125;
+    if (grp.performSync)
+    {
+        const double bpm = juce::jlimit(40.0, 260.0, lastHostBpm);
+        const double qBeats = getPerformRateQuarterBeats(grp.performRateIdx);
+        intervalSec = (60.0 / bpm) * qBeats;
+    }
+    else
+    {
+        // Free ms speed mapped from rate dropdown (slow to ultra-fast roll)
+        static constexpr double freeSec[6] = { 0.42, 0.24, 0.16, 0.11, 0.08, 0.055 };
+        intervalSec = freeSec[juce::jlimit(0, 5, grp.performRateIdx)];
+    }
+    return std::max(128, static_cast<int>(intervalSec * currentSampleRate));
 }
 
 void EnsembleXAudioProcessor::spawnSingleVoice(int groupIdx, const DrumGroup& grp, const DrumSlot& sl,
@@ -271,7 +331,6 @@ void EnsembleXAudioProcessor::spawnSingleVoice(int groupIdx, const DrumGroup& gr
     const float rrDb = (dspRng.nextFloat() * 2.0f - 1.0f) * 2.6f * realism.fakeRRToneAmount;
     v.rrBell.setPeakEQ(rrFreq, 1.4f, rrDb, srF);
 
-    // Dual FILTER / SHELF (Low Filter: HP 1/2/4-pole or Low Shelf)
     v.useGrpLow = grp.lowFilterOn;
     v.useGrpLow2 = false;
     if (grp.lowFilterOn)
@@ -283,7 +342,6 @@ void EnsembleXAudioProcessor::spawnSingleVoice(int groupIdx, const DrumGroup& gr
         else                             v.grpLow1.setLowShelf(grp.lowFilterFreq, grp.lowFilterGainRes, srF);
     }
 
-    // Dual FILTER / SHELF (High Filter: LP 1/2/4-pole or High Shelf)
     v.useGrpHigh = grp.highFilterOn;
     v.useGrpHigh2 = false;
     if (grp.highFilterOn)
@@ -406,7 +464,46 @@ void EnsembleXAudioProcessor::handleMidiNoteOnInternal(int note, float vel)
             const bool isRight = (note == pairs[static_cast<size_t>(g)].rightNote);
             if (selectGroupViaMidi.load())
                 selectedGroup.store(g);
-            triggerDrumGroupVoices(g, isRight, vel, -1);
+
+            const auto& grp = groups[static_cast<size_t>(g)];
+            auto& pr = perfRuntime[static_cast<size_t>(g)];
+
+            if (grp.performMode == PerfOff)
+            {
+                pr.holding = false;
+                pr.flamPending = false;
+                triggerDrumGroupVoices(g, isRight, vel, -1);
+            }
+            else if (grp.performMode == PerfFlam)
+            {
+                // Soft grace note immediately on opposite hand, full main hit 16..56ms later!
+                const float graceVel = vel * juce::jmap(grp.performDepth, 0.0f, 1.0f, 0.36f, 0.62f);
+                const float gapMs    = juce::jmap(grp.performDepth, 0.0f, 1.0f, 16.0f, 56.0f);
+                triggerDrumGroupVoices(g, !isRight, graceVel, -1);
+                pr.holding = false;
+                pr.flamPending = true;
+                pr.flamDelaySamples = std::max(64, static_cast<int>(gapMs * 0.001 * currentSampleRate));
+                pr.flamMainRightHand = isRight;
+                pr.flamMainVelocity = vel;
+            }
+            else
+            {
+                // CRESC (1), SWELL (2), ROLL (4), REPEAT (5)
+                float firstVel = vel;
+                if (grp.performMode == PerfCresc)      firstVel = vel * 0.18f;
+                else if (grp.performMode == PerfSwell) firstVel = vel * 0.20f;
+                else if (grp.performMode == PerfRoll)  firstVel = vel * 0.78f;
+
+                triggerDrumGroupVoices(g, isRight, firstVel, -1);
+
+                pr.holding = true;
+                pr.flamPending = false;
+                pr.heldNote = note;
+                pr.rightHandNext = !isRight;
+                pr.baseVelocity = vel;
+                pr.stepCount = 1;
+                pr.samplesUntilNextHit = computePerformIntervalSamples(grp);
+            }
             return;
         }
     }
@@ -424,6 +521,102 @@ void EnsembleXAudioProcessor::handleMidiNoteOnInternal(int note, float vel)
     }
 }
 
+void EnsembleXAudioProcessor::handleMidiNoteOffInternal(int note)
+{
+    if (note >= 0 && note < 128)
+        midiKeyDown[static_cast<size_t>(note)].store(0);
+
+    for (int g = 0; g < kNumDrumGroups; ++g)
+    {
+        auto& pr = perfRuntime[static_cast<size_t>(g)];
+        if (pr.holding && pr.heldNote == note)
+        {
+            pr.holding = false;
+            pr.heldNote = -1;
+        }
+    }
+}
+
+void EnsembleXAudioProcessor::stepPerformRuntimes(int numSamples)
+{
+    for (int g = 0; g < kNumDrumGroups; ++g)
+    {
+        auto& pr = perfRuntime[static_cast<size_t>(g)];
+        const auto& grp = groups[static_cast<size_t>(g)];
+
+        // 1. One-shot FLAM main hit
+        if (pr.flamPending)
+        {
+            pr.flamDelaySamples -= numSamples;
+            if (pr.flamDelaySamples <= 0)
+            {
+                pr.flamPending = false;
+                triggerDrumGroupVoices(g, pr.flamMainRightHand, pr.flamMainVelocity, -1);
+            }
+        }
+
+        // 2. Sustained CRESC / SWELL / ROLL / REPEAT
+        if (pr.holding)
+        {
+            if (grp.performMode == PerfOff || grp.performMode == PerfFlam)
+            {
+                pr.holding = false;
+                continue;
+            }
+
+            pr.samplesUntilNextHit -= numSamples;
+            if (pr.samplesUntilNextHit <= 0)
+            {
+                const int interval = computePerformIntervalSamples(grp);
+                const float depth = juce::jlimit(0.05f, 1.0f, grp.performDepth);
+                float hitVel = pr.baseVelocity;
+
+                if (grp.performMode == PerfCresc)
+                {
+                    // Smooth build from 18% -> 100% over 6..24 steps (based on Depth)
+                    const float totalSteps = juce::jmap(depth, 0.05f, 1.0f, 6.0f, 24.0f);
+                    const float t = juce::jlimit(0.0f, 1.0f, static_cast<float>(pr.stepCount) / totalSteps);
+                    hitVel = pr.baseVelocity * (0.18f + 0.82f * (t * t * 0.45f + t * 0.55f));
+                }
+                else if (grp.performMode == PerfSwell)
+                {
+                    // Smooth arch: soft -> peak -> soft (continuous sine swell while held)
+                    const float cycleSteps = juce::jmap(depth, 0.05f, 1.0f, 8.0f, 28.0f);
+                    const float phase = std::fmod(static_cast<float>(pr.stepCount), cycleSteps) / cycleSteps;
+                    const float arch = std::sin(phase * juce::MathConstants<float>::pi);
+                    hitVel = pr.baseVelocity * (0.18f + 0.82f * arch);
+                }
+                else if (grp.performMode == PerfRoll)
+                {
+                    // Natural alternating ensemble roll with subtle accent & humanization
+                    const float accent = ((pr.stepCount % 4) == 0) ? 1.0f : (0.76f + 0.16f * depth);
+                    const float jitter = (dspRng.nextFloat() * 2.0f - 1.0f) * 0.08f;
+                    hitVel = pr.baseVelocity * juce::jlimit(0.25f, 1.0f, accent + jitter);
+                }
+                else if (grp.performMode == PerfRepeat)
+                {
+                    // Steady rhythmic ostinato repeat with light downbeat emphasis
+                    const float accent = ((pr.stepCount % 4) == 0) ? 1.0f : juce::jmap(depth, 0.05f, 1.0f, 0.96f, 0.78f);
+                    hitVel = pr.baseVelocity * accent;
+                }
+
+                triggerDrumGroupVoices(g, pr.rightHandNext, hitVel, -1);
+
+                // Pulse key animation on each hit
+                if (pr.heldNote >= 0 && pr.heldNote < 128)
+                    keyPressPulse[static_cast<size_t>(pr.heldNote)].store(0.85f);
+
+                pr.rightHandNext = !pr.rightHandNext;
+                ++pr.stepCount;
+
+                // Tiny organic roll jitter so single-hits feel human
+                const float jitterRatio = (grp.performMode == PerfRoll) ? (1.0f + (dspRng.nextFloat() * 2.0f - 1.0f) * 0.05f) : 1.0f;
+                pr.samplesUntilNextHit = std::max(128, static_cast<int>(static_cast<float>(interval) * jitterRatio));
+            }
+        }
+    }
+}
+
 void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -433,8 +626,21 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     buffer.clear();
     if (numSamples <= 0) return;
 
+    // Fetch Host BPM cleanly (JUCE 8 API)
+    if (auto* ph = getPlayHead())
+    {
+        if (auto pos = ph->getPosition())
+        {
+            if (auto bpm = pos->getBpm())
+                if (*bpm > 20.0 && *bpm < 400.0)
+                    lastHostBpm = *bpm;
+        }
+    }
+
     auto* outL = buffer.getWritePointer(0);
     auto* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : outL;
+
+    bool anyPerformRunning = false;
 
     {
         const juce::ScopedTryLock sl(stateLock);
@@ -445,6 +651,8 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             auto runEvent = [&](const UITriggerEvent& ev) {
                 if (ev.type == 0)
                     handleMidiNoteOnInternal(ev.a, ev.velocity);
+                else if (ev.type == 3)
+                    handleMidiNoteOffInternal(ev.a);
                 else if (ev.type == 1)
                 {
                     if (ev.a == kFXGroupIndex) triggerFXKeyVoice(ev.b, ev.velocity);
@@ -470,24 +678,31 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
                 if (msg.isNoteOn() && msg.getVelocity() > 0)
                     handleMidiNoteOnInternal(msg.getNoteNumber(), msg.getFloatVelocity());
                 else if (msg.isNoteOff() || (msg.isNoteOn() && msg.getVelocity() == 0))
+                    handleMidiNoteOffInternal(msg.getNoteNumber());
+                else if (msg.isAllNotesOff() || msg.isAllSoundOff())
                 {
-                    const int n = msg.getNoteNumber();
-                    if (n >= 0 && n < 128)
-                        midiKeyDown[static_cast<size_t>(n)].store(0);
+                    for (auto& pr : perfRuntime) { pr.holding = false; pr.flamPending = false; }
                 }
             }
+
+            // Step active Per-Group PERFORM timers (Zero work when none are held/pending)
+            for (const auto& pr : perfRuntime)
+                if (pr.holding || pr.flamPending) { anyPerformRunning = true; break; }
+
+            if (anyPerformRunning)
+                stepPerformRuntimes(numSamples);
         }
     }
 
-    // ACTIVE-ONLY VOICE COMPACTION (Zero wasted loops over inactive voices!)
+    // ACTIVE-ONLY VOICE COMPACTION
     int activeIdx[kMaxVoices];
     int numActive = 0;
     for (int i = 0; i < kMaxVoices; ++i)
         if (voices[static_cast<size_t>(i)].active && voices[static_cast<size_t>(i)].sample != nullptr)
             activeIdx[numActive++] = i;
 
-    // SMART AUTO-SLEEP -> TRUE 0.0% IDLE CPU regardless of how many samples are loaded!
-    if (numActive > 0)
+    // SMART AUTO-SLEEP -> TRUE 0.0% IDLE CPU
+    if (numActive > 0 || anyPerformRunning)
     {
         idleTailSamples = static_cast<int>(currentSampleRate * 2.4);
     }
@@ -527,22 +742,23 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     const bool runFar   = (farGain   > 0.001f);
     const bool runRoom  = (roomGain  > 0.001f);
 
-    const bool doDrive = driveOn.load();
-    const float driveAmt = doDrive ? apvts.getRawParameterValue("drive")->load() : 0.0f;
-    const bool doWidth = widthOn.load();
-    const float widthAmt = doWidth ? apvts.getRawParameterValue("width")->load() : 1.0f;
-    const bool doRev = reverbOn.load();
+    const bool doDrive    = driveOn.load();
+    const float driveAmt  = doDrive ? apvts.getRawParameterValue("drive")->load() : 0.0f;
+    const bool doWidth    = widthOn.load();
+    const float widthAmt  = doWidth ? apvts.getRawParameterValue("width")->load() : 1.0f;
+    const bool doMonoBass = monoBassOn.load();
+    const bool doRev      = reverbOn.load();
     const float revMixAmt = doRev ? apvts.getRawParameterValue("revMix")->load() : 0.0f;
     const bool runMasterRev = (revMixAmt > 0.001f);
 
-    const float revPreMs   = apvts.getRawParameterValue("revPreDelay")->load();
-    const float revSize    = apvts.getRawParameterValue("revSize")->load();
-    const float revFilter  = apvts.getRawParameterValue("revFilter")->load();
+    const float revPreMs  = apvts.getRawParameterValue("revPreDelay")->load();
+    const float revSize   = apvts.getRawParameterValue("revSize")->load();
+    const float revFilter = apvts.getRawParameterValue("revFilter")->load();
 
     updateMasterEqFilters();
 
-    const bool doEq = masterEQ.enabled;
-    const bool doEqHP = doEq && (masterEQ.hpCutoffHz > 25.0f);
+    const bool doEq    = masterEQ.enabled;
+    const bool doEqHP  = doEq && (masterEQ.hpCutoffHz > 25.0f);
     const bool doEqLow = doEq && (std::abs(masterEQ.lowGainDb) > 0.08f);
     const bool doEqLM  = doEq && (std::abs(masterEQ.lowMidGainDb) > 0.08f);
     const bool doEqHM  = doEq && (std::abs(masterEQ.highMidGainDb) > 0.08f);
@@ -633,7 +849,7 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             if (runRoom)  { busRoomL  += sL * v.micRoomSend;  busRoomR  += sR * v.micRoomSend; }
         }
 
-        // Virtual Mic Buses (Bypassed completely when muted or at 0!)
+        // Virtual Mic Buses
         float mixL = 0.0f, mixR = 0.0f;
 
         if (runClose)
@@ -667,7 +883,7 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             mixR += rR * roomGain * 0.95f;
         }
 
-        // Master 6-Band Parametric Equalizer (Zero CPU when flat or OFF!)
+        // Master 6-Band Parametric Equalizer
         if (doEqHP)  { eqHP1.processStereo(mixL, mixR); if (masterEQ.hpPole == 2) eqHP2.processStereo(mixL, mixR); }
         if (doEqLow) eqLow.processStereo(mixL, mixR);
         if (doEqLM)  eqLowMid.processStereo(mixL, mixR);
@@ -675,7 +891,7 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
         if (doEqHi)  eqHigh.processStereo(mixL, mixR);
         if (doEqLP)  { eqLP1.processStereo(mixL, mixR); if (masterEQ.lpPole == 2) eqLP2.processStereo(mixL, mixR); }
 
-        // Analog Drive (Fast Soft-Clip, Zero CPU when OFF)
+        // Analog Drive
         if (driveAmt > 0.005f)
         {
             const float drv = 1.0f + driveAmt * 3.5f;
@@ -684,7 +900,7 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             mixR = fastSoftClip(mixR * drv) * inv;
         }
 
-        // Stereo Width (Zero CPU when OFF)
+        // Stereo Width
         if (doWidth && std::abs(widthAmt - 1.0f) > 0.005f)
         {
             const float mid  = 0.5f * (mixL + mixR);
@@ -693,7 +909,7 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             mixR = mid - side;
         }
 
-        // 20-Space Master Reverb (Zero CPU when OFF or MIX=0)
+        // 20-Space Master Reverb
         if (runMasterRev)
         {
             float rvL = 0.0f, rvR = 0.0f;
@@ -701,6 +917,17 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
             masterRevHP.processStereo(rvL, rvR);
             mixL = mixL * (1.0f - revMixAmt * 0.35f) + rvL * revMixAmt * revSpec.wetGain;
             mixR = mixR * (1.0f - revMixAmt * 0.35f) + rvR * revMixAmt * revSpec.wetGain;
+        }
+
+        // MONO BASS (150 Hz Side-Channel 4th-Order HPF — keeps sub-150Hz punch dead-center!)
+        if (doMonoBass)
+        {
+            const float mid = 0.5f * (mixL + mixR);
+            float side = 0.5f * (mixL - mixR);
+            side = monoBassSideHP1.processMono(side);
+            side = monoBassSideHP2.processMono(side);
+            mixL = mid + side;
+            mixR = mid - side;
         }
 
         // Master Output Gain + Auto Soft-Limiter + Clip Detection
@@ -725,7 +952,7 @@ void EnsembleXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
 }
 
 // =========================================================================
-// Custom Data Folder & User Default Theme Persistence
+// Bootstrap Preferences (Default Theme, UI Scale, Last .enx Bank Path)
 // =========================================================================
 
 juce::File EnsembleXAudioProcessor::getBootstrapPrefsFile() const
@@ -733,7 +960,7 @@ juce::File EnsembleXAudioProcessor::getBootstrapPrefsFile() const
     auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
                    .getChildFile("NoiseMu6ixStudio");
     dir.createDirectory();
-    return dir.getChildFile("EnsembleX_prefs_v103.xml");
+    return dir.getChildFile("EnsembleX_prefs_v104.xml");
 }
 
 void EnsembleXAudioProcessor::loadBootstrapPreferences()
@@ -743,24 +970,18 @@ void EnsembleXAudioProcessor::loadBootstrapPreferences()
     {
         if (auto xml = juce::XmlDocument::parse(pf))
         {
-            juce::File f(xml->getStringAttribute("dataFolder"));
-            if (f != juce::File()) customDataFolder = f;
+            juce::File enx(xml->getStringAttribute("lastEnxFile"));
+            if (enx.existsAsFile()) currentEnxFile = enx;
             defaultThemeIndex.store(juce::jlimit(0, 9, xml->getIntAttribute("defaultTheme", 0)));
             uiScaleMode.store(juce::jlimit(0, 2, xml->getIntAttribute("defaultScale", 1)));
         }
     }
-    if (customDataFolder == juce::File())
-    {
-        customDataFolder = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                               .getChildFile("ENSEMBLE_X_DATA");
-    }
-    customDataFolder.createDirectory();
 }
 
 void EnsembleXAudioProcessor::saveBootstrapPreferences()
 {
     juce::XmlElement xml("EnsembleXPrefs");
-    xml.setAttribute("dataFolder", customDataFolder.getFullPathName());
+    xml.setAttribute("lastEnxFile", currentEnxFile.getFullPathName());
     xml.setAttribute("defaultTheme", defaultThemeIndex.load());
     xml.setAttribute("defaultScale", uiScaleMode.load());
     xml.writeTo(getBootstrapPrefsFile());
@@ -772,45 +993,471 @@ void EnsembleXAudioProcessor::saveDefaultThemePreference(int themeIdx)
     saveBootstrapPreferences();
 }
 
-juce::File EnsembleXAudioProcessor::getActiveDataFolder() const
+void EnsembleXAudioProcessor::saveScalePreference(int scaleMode)
 {
-    juce::File f = customDataFolder;
-    if (f == juce::File())
-        f = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("ENSEMBLE_X_DATA");
-    f.createDirectory();
-    return f;
-}
-
-void EnsembleXAudioProcessor::setCustomDataFolder(const juce::File& newFolder)
-{
-    if (newFolder == juce::File()) return;
-    newFolder.createDirectory();
-    customDataFolder = newFolder;
+    uiScaleMode.store(juce::jlimit(0, 2, scaleMode));
     saveBootstrapPreferences();
-
-    auto packsFile = customDataFolder.getChildFile("packs_v103.xml");
-    if (packsFile.existsAsFile())
-    {
-        loadPackConfigFromDisk();
-        rebuildCatalogFromPacks();
-    }
-    else
-    {
-        savePackConfigToDisk();
-    }
-    getPresetsRootDirectory();
 }
 
-void EnsembleXAudioProcessor::openDataFolderInExplorer() const
+void EnsembleXAudioProcessor::openCurrentBankFolderInExplorer() const
 {
-    auto dir = getActiveDataFolder();
+    juce::File dir = currentEnxFile.existsAsFile()
+                         ? currentEnxFile.getParentDirectory()
+                         : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("ENSEMBLE_X_BANKS");
     dir.createDirectory();
     dir.revealToUser();
 }
 
 // =========================================================================
-// Manual Pack & 5 Drop-Zone Category Management
+// Single-File .enx Monolith Soundbank Engine (Audio + Packs + Presets!)
 // =========================================================================
+
+bool EnsembleXAudioProcessor::saveMonolithEnx(const juce::File& targetFile, juce::String& outError)
+{
+    outError.clear();
+    if (targetFile == juce::File())
+    {
+        outError = "Invalid target file.";
+        return false;
+    }
+
+    targetFile.getParentDirectory().createDirectory();
+
+    // 1. Snapshot metadata quickly under stateLock (zero disk I/O while locked!)
+    std::vector<UserPack> packsSnap;
+    std::vector<EmbeddedPreset> presetsSnap;
+    std::unordered_map<juce::String, SampleBlobInfo> regSnap;
+    juce::File prevEnxFile;
+    std::unordered_set<juce::String> usedUids;
+
+    {
+        const juce::ScopedLock sl(stateLock);
+        packsSnap = userPacks;
+        presetsSnap = embeddedPresets;
+        regSnap = sampleRegistry;
+        prevEnxFile = currentEnxFile;
+
+        // Gather all UIDs referenced by any Pack category, any active Group slot, or any embedded Preset
+        for (const auto& pk : packsSnap)
+            for (const auto& cat : pk.categories)
+                for (const auto& uid : cat.sampleUids)
+                    usedUids.insert(uid);
+
+        for (const auto& g : groups)
+            for (const auto& s : g.slots)
+                if (s.sampleId.isNotEmpty()) usedUids.insert(s.sampleId);
+
+        for (const auto& pr : presetsSnap)
+        {
+            if (auto pXml = juce::XmlDocument::parse(pr.xmlData))
+            {
+                if (auto* grps = pXml->getChildByName("Groups"))
+                    for (auto* gXml : grps->getChildWithTagNameIterator("Group"))
+                        for (auto* sXml : gXml->getChildWithTagNameIterator("Slot"))
+                        {
+                            const auto sid = sXml->getStringAttribute("id");
+                            if (sid.isNotEmpty()) usedUids.insert(sid);
+                        }
+            }
+        }
+    }
+
+    // 2. Write safely to a temporary file first (never corrupts existing .enx!)
+    juce::File tmpFile = targetFile.getSiblingFile(targetFile.getFileName() + ".saving_tmp");
+    if (tmpFile.existsAsFile()) tmpFile.deleteFile();
+
+    std::unique_ptr<juce::FileOutputStream> outStream(tmpFile.createOutputStream());
+    if (outStream == nullptr || !outStream->openedOk())
+    {
+        outError = "Cannot create output .enx file.";
+        return false;
+    }
+
+    std::unique_ptr<juce::FileInputStream> prevInStream;
+    if (prevEnxFile.existsAsFile())
+        prevInStream = std::make_unique<juce::FileInputStream>(prevEnxFile);
+
+    // Reserve 24-byte header
+    outStream->writeInt(static_cast<int>(kEnxMagic));
+    outStream->writeInt(static_cast<int>(kEnxVersion));
+    outStream->writeInt64(0); // manifestOffset placeholder
+    outStream->writeInt64(0); // manifestSize placeholder
+
+    // 3. Write raw audio blobs sequentially and record new offsets
+    std::unordered_map<juce::String, SampleBlobInfo> newRegistry;
+    juce::MemoryBlock copyBuf;
+
+    for (const auto& uid : usedUids)
+    {
+        auto it = regSnap.find(uid);
+        if (it == regSnap.end()) continue;
+
+        SampleBlobInfo info = it->second;
+        copyBuf.reset();
+
+        bool gotBytes = false;
+        // Prefer reading from existing embedded .enx blob (works even if original disk WAV was deleted!)
+        if (info.isEmbeddedInEnx() && prevInStream != nullptr && prevInStream->openedOk())
+        {
+            if (prevInStream->setPosition(info.enxByteOffset))
+            {
+                copyBuf.setSize(static_cast<size_t>(info.enxByteSize), false);
+                const int readBytes = prevInStream->read(copyBuf.getData(), static_cast<int>(info.enxByteSize));
+                if (readBytes == static_cast<int>(info.enxByteSize))
+                    gotBytes = true;
+            }
+        }
+        // Fallback: read from original disk file (for newly added WAVs)
+        if (!gotBytes && info.diskFile.existsAsFile())
+        {
+            if (info.diskFile.loadFileAsData(copyBuf) && copyBuf.getSize() > 0)
+                gotBytes = true;
+        }
+
+        if (!gotBytes || copyBuf.getSize() == 0)
+            continue;
+
+        const int64_t newOffset = outStream->getPosition();
+        const int64_t newSize   = static_cast<int64_t>(copyBuf.getSize());
+        outStream->write(copyBuf.getData(), copyBuf.getSize());
+
+        info.enxByteOffset = newOffset;
+        info.enxByteSize   = newSize;
+        newRegistry[uid]   = info;
+    }
+
+    prevInStream.reset(); // Release handle before replacing targetFile!
+
+    // 4. Build Manifest XML (Sample Table + Dynamic Packs/Categories + Embedded Presets)
+    juce::XmlElement manifest("EnsembleXMonolith");
+    manifest.setAttribute("version", "1.0.4");
+
+    auto* regXml = manifest.createNewChildElement("Samples");
+    for (const auto& kv : newRegistry)
+    {
+        auto* sXml = regXml->createNewChildElement("Blob");
+        sXml->setAttribute("uid", kv.second.uid);
+        sXml->setAttribute("name", kv.second.displayName);
+        sXml->setAttribute("ext", kv.second.fileExt);
+        sXml->setAttribute("off", juce::String(kv.second.enxByteOffset));
+        sXml->setAttribute("sz",  juce::String(kv.second.enxByteSize));
+    }
+
+    auto* packsXml = manifest.createNewChildElement("Packs");
+    for (const auto& pk : packsSnap)
+    {
+        auto* pXml = packsXml->createNewChildElement("Pack");
+        pXml->setAttribute("name", pk.name);
+        for (const auto& cat : pk.categories)
+        {
+            auto* cXml = pXml->createNewChildElement("Category");
+            cXml->setAttribute("name", cat.name);
+            cXml->setAttribute("sec", cat.keySection);
+            for (const auto& uid : cat.sampleUids)
+            {
+                if (newRegistry.find(uid) != newRegistry.end())
+                {
+                    auto* refXml = cXml->createNewChildElement("Ref");
+                    refXml->setAttribute("uid", uid);
+                }
+            }
+        }
+    }
+
+    auto* presetsXml = manifest.createNewChildElement("Presets");
+    for (const auto& pr : presetsSnap)
+    {
+        auto* prXml = presetsXml->createNewChildElement("Preset");
+        prXml->setAttribute("name", pr.name);
+        prXml->setAttribute("pack", pr.packName);
+        prXml->addTextElement(pr.xmlData);
+    }
+
+    const juce::String manifestStr = manifest.toString(juce::XmlElement::TextFormat().singleLine());
+    const int64_t manifestOff = outStream->getPosition();
+    const auto utf8 = manifestStr.toRawUTF8();
+    const int64_t manifestSize = static_cast<int64_t>(std::strlen(utf8));
+    outStream->write(utf8, static_cast<size_t>(manifestSize));
+
+    // Patch 24-byte header with exact manifest offset & size
+    outStream->setPosition(8);
+    outStream->writeInt64(manifestOff);
+    outStream->writeInt64(manifestSize);
+    outStream->flush();
+    outStream.reset();
+
+    if (!tmpFile.moveFileTo(targetFile))
+    {
+        tmpFile.deleteFile();
+        outError = "Could not overwrite target .enx file.";
+        return false;
+    }
+
+    // 5. Commit updated offsets under stateLock
+    {
+        const juce::ScopedLock sl(stateLock);
+        currentEnxFile = targetFile;
+        sampleRegistry = std::move(newRegistry);
+        bankHasUnsavedChanges.store(false);
+        lastSavedEnxBytes.store(targetFile.getSize());
+    }
+
+    rebuildCatalogFromPacks();
+    saveBootstrapPreferences();
+    return true;
+}
+
+bool EnsembleXAudioProcessor::loadMonolithEnx(const juce::File& sourceFile, juce::String& outError)
+{
+    outError.clear();
+    if (!sourceFile.existsAsFile())
+    {
+        outError = "File does not exist.";
+        return false;
+    }
+
+    juce::FileInputStream inStream(sourceFile);
+    if (!inStream.openedOk() || inStream.getTotalLength() < kEnxHeaderBytes)
+    {
+        // Try legacy XML single-preset .enx fallback
+        if (auto legacyXml = juce::XmlDocument::parse(sourceFile))
+        {
+            applyStateXml(*legacyXml, false);
+            return true;
+        }
+        outError = "Cannot open .enx file.";
+        return false;
+    }
+
+    const uint32_t magic = static_cast<uint32_t>(inStream.readInt());
+    if (magic != kEnxMagic)
+    {
+        // Legacy XML preset file fallback (from v1.0.3)
+        if (auto legacyXml = juce::XmlDocument::parse(sourceFile))
+        {
+            applyStateXml(*legacyXml, false);
+            return true;
+        }
+        outError = "Invalid .enx soundbank header.";
+        return false;
+    }
+
+    const uint32_t ver = static_cast<uint32_t>(inStream.readInt());
+    (void)ver;
+    const int64_t manifestOff  = inStream.readInt64();
+    const int64_t manifestSize = inStream.readInt64();
+
+    if (manifestOff < kEnxHeaderBytes || manifestSize <= 0 || manifestOff + manifestSize > inStream.getTotalLength())
+    {
+        outError = "Corrupted .enx manifest bounds.";
+        return false;
+    }
+
+    inStream.setPosition(manifestOff);
+    juce::MemoryBlock manifestBuf(static_cast<size_t>(manifestSize) + 1, true);
+    if (inStream.read(manifestBuf.getData(), static_cast<int>(manifestSize)) != static_cast<int>(manifestSize))
+    {
+        outError = "Failed to read .enx manifest.";
+        return false;
+    }
+
+    auto manifestXml = juce::XmlDocument::parse(juce::String::fromUTF8(static_cast<const char*>(manifestBuf.getData()), static_cast<int>(manifestSize)));
+    if (manifestXml == nullptr || !manifestXml->hasTagName("EnsembleXMonolith"))
+    {
+        outError = "Malformed .enx manifest XML.";
+        return false;
+    }
+
+    std::unordered_map<juce::String, SampleBlobInfo> loadedReg;
+    std::vector<UserPack> loadedPacks;
+    std::vector<EmbeddedPreset> loadedPresets;
+
+    if (auto* sRoot = manifestXml->getChildByName("Samples"))
+    {
+        for (auto* bXml : sRoot->getChildWithTagNameIterator("Blob"))
+        {
+            SampleBlobInfo info;
+            info.uid           = bXml->getStringAttribute("uid");
+            info.displayName   = bXml->getStringAttribute("name");
+            info.fileExt       = bXml->getStringAttribute("ext", ".wav");
+            info.enxByteOffset = bXml->getStringAttribute("off").getLargeIntValue();
+            info.enxByteSize   = bXml->getStringAttribute("sz").getLargeIntValue();
+            if (info.uid.isNotEmpty() && info.enxByteOffset >= kEnxHeaderBytes && info.enxByteSize > 0)
+                loadedReg[info.uid] = info;
+        }
+    }
+
+    if (auto* pRoot = manifestXml->getChildByName("Packs"))
+    {
+        for (auto* pXml : pRoot->getChildWithTagNameIterator("Pack"))
+        {
+            UserPack pk;
+            pk.name = pXml->getStringAttribute("name");
+            for (auto* cXml : pXml->getChildWithTagNameIterator("Category"))
+            {
+                CustomCategory cat;
+                cat.name = cXml->getStringAttribute("name");
+                cat.keySection = juce::jlimit(0, 2, cXml->getIntAttribute("sec", 0));
+                for (auto* rXml : cXml->getChildWithTagNameIterator("Ref"))
+                {
+                    const auto uid = rXml->getStringAttribute("uid");
+                    if (loadedReg.find(uid) != loadedReg.end())
+                        cat.sampleUids.push_back(uid);
+                }
+                if (cat.name.isNotEmpty())
+                    pk.categories.push_back(cat);
+            }
+            if (pk.name.isNotEmpty())
+                loadedPacks.push_back(pk);
+        }
+    }
+
+    if (auto* prRoot = manifestXml->getChildByName("Presets"))
+    {
+        for (auto* prXml : prRoot->getChildWithTagNameIterator("Preset"))
+        {
+            EmbeddedPreset ep;
+            ep.name     = prXml->getStringAttribute("name");
+            ep.packName = prXml->getStringAttribute("pack", "ALL");
+            ep.xmlData  = prXml->getAllSubText();
+            if (ep.name.isNotEmpty() && ep.xmlData.isNotEmpty())
+                loadedPresets.push_back(ep);
+        }
+    }
+
+    {
+        const juce::ScopedLock sl(stateLock);
+        currentEnxFile = sourceFile;
+        sampleRegistry = std::move(loadedReg);
+        userPacks = std::move(loadedPacks);
+        embeddedPresets = std::move(loadedPresets);
+        activePackName = "ALL";
+        currentPresetName = "DEFAULT";
+        audioCache.clear(); // Direct Streaming: 0.0 MB RAM on bank open!
+        loadedRamBytes.store(0);
+        for (int g = 0; g < kTotalGroupBanks; ++g)
+        {
+            groups[static_cast<size_t>(g)] = DrumGroup{};
+            if (g == kFXGroupIndex)
+                groups[static_cast<size_t>(g)].createNumInstruments = 10;
+        }
+        bankHasUnsavedChanges.store(false);
+        lastSavedEnxBytes.store(sourceFile.getSize());
+    }
+
+    rebuildCatalogFromPacks();
+    saveBootstrapPreferences();
+    return true;
+}
+
+// =========================================================================
+// Direct Byte Streaming Sample Loader (Low-RAM, works after WAV deletion!)
+// =========================================================================
+
+std::shared_ptr<const SampleBufferData> EnsembleXAudioProcessor::loadSampleAudio(const juce::String& uid)
+{
+    if (uid.isEmpty()) return nullptr;
+
+    SampleBlobInfo info;
+    juce::File enxFileSnap;
+    {
+        const juce::ScopedLock sl(stateLock);
+        auto cacheIt = audioCache.find(uid);
+        if (cacheIt != audioCache.end())
+            return cacheIt->second;
+
+        auto regIt = sampleRegistry.find(uid);
+        if (regIt == sampleRegistry.end())
+            return nullptr;
+        info = regIt->second;
+        enxFileSnap = currentEnxFile;
+    }
+
+    // Perform Disk / .enx Decoding OUTSIDE stateLock (Zero audio glitch!)
+    std::unique_ptr<juce::AudioFormatReader> reader;
+    if (info.isEmbeddedInEnx() && enxFileSnap.existsAsFile())
+    {
+        juce::FileInputStream inStream(enxFileSnap);
+        if (inStream.openedOk() && inStream.setPosition(info.enxByteOffset))
+        {
+            juce::MemoryBlock raw(static_cast<size_t>(info.enxByteSize), false);
+            if (inStream.read(raw.getData(), static_cast<int>(info.enxByteSize)) == static_cast<int>(info.enxByteSize))
+            {
+                auto memStream = std::make_unique<juce::MemoryInputStream>(raw.getData(), raw.getSize(), true);
+                reader.reset(formatManager.createReaderFor(std::move(memStream)));
+            }
+        }
+    }
+
+    if (reader == nullptr && info.diskFile.existsAsFile())
+        reader.reset(formatManager.createReaderFor(info.diskFile));
+
+    if (reader == nullptr || reader->lengthInSamples <= 0)
+        return nullptr;
+
+    const int maxSamples = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, static_cast<juce::int64>(reader->sampleRate * 12.0)));
+    auto loaded = std::make_shared<SampleBufferData>();
+    loaded->uid = uid;
+    loaded->sampleRate = reader->sampleRate;
+    const int numCh = std::min(2, static_cast<int>(reader->numChannels));
+    loaded->buffer.setSize(numCh, maxSamples);
+    reader->read(&loaded->buffer, 0, maxSamples, 0, true, numCh > 1);
+
+    {
+        const juce::ScopedLock sl(stateLock);
+        audioCache[uid] = loaded;
+        purgeUnusedSamplesFromRamLocked();
+    }
+    return loaded;
+}
+
+void EnsembleXAudioProcessor::purgeUnusedSamplesFromRamLocked()
+{
+    std::unordered_set<juce::String> inUse;
+    for (const auto& g : groups)
+    {
+        if (g.unloadedFromRam) continue;
+        for (const auto& s : g.slots)
+            if (s.sampleId.isNotEmpty() && s.cachedAudio != nullptr)
+                inUse.insert(s.sampleId);
+    }
+
+    for (auto it = audioCache.begin(); it != audioCache.end(); )
+    {
+        if (inUse.find(it->first) == inUse.end())
+            it = audioCache.erase(it);
+        else
+            ++it;
+    }
+
+    size_t totalBytes = 0;
+    for (const auto& kv : audioCache)
+        if (kv.second != nullptr)
+            totalBytes += kv.second->memoryBytes();
+    loadedRamBytes.store(totalBytes);
+}
+
+// =========================================================================
+// Dynamic Pack & Unlimited Custom Category Management
+// =========================================================================
+
+juce::String EnsembleXAudioProcessor::registerDiskFileLocked(const juce::File& file)
+{
+    // Reuse existing UID if identical disk path was already registered
+    for (const auto& kv : sampleRegistry)
+        if (kv.second.diskFile == file)
+            return kv.first;
+
+    juce::String uid = "S_" + juce::String(juce::Time::currentTimeMillis()) + "_" + juce::String(++uidSequence)
+                       + "_" + juce::File::createLegalFileName(file.getFileName());
+    SampleBlobInfo info;
+    info.uid = uid;
+    info.displayName = file.getFileNameWithoutExtension();
+    info.fileExt = file.getFileExtension().toLowerCase();
+    info.diskFile = file;
+    sampleRegistry[uid] = info;
+    return uid;
+}
 
 int EnsembleXAudioProcessor::createNewUserPack(const juce::String& name)
 {
@@ -824,9 +1471,8 @@ int EnsembleXAudioProcessor::createNewUserPack(const juce::String& name)
 
     UserPack pk;
     pk.name = clean;
-    pk.categoryNames = getDefaultCategoryNames();
     userPacks.push_back(pk);
-    savePackConfigToDisk();
+    bankHasUnsavedChanges.store(true);
     return static_cast<int>(userPacks.size()) - 1;
 }
 
@@ -838,42 +1484,82 @@ void EnsembleXAudioProcessor::deleteUserPack(int packIndex)
     userPacks.erase(userPacks.begin() + packIndex);
     if (activePackName.equalsIgnoreCase(removed))
         activePackName = "ALL";
-    savePackConfigToDisk();
+    bankHasUnsavedChanges.store(true);
     rebuildCatalogFromPacks();
 }
 
-void EnsembleXAudioProcessor::setPackCategoryName(int packIndex, int catIdx, const juce::String& newName)
+int EnsembleXAudioProcessor::addCategoryToPack(int packIndex, int keySection, const juce::String& catName)
 {
     const juce::ScopedLock sl(stateLock);
-    if (packIndex < 0 || packIndex >= static_cast<int>(userPacks.size())) return;
-    if (catIdx < 0 || catIdx >= kNumPackCategories) return;
-    juce::String clean = newName.trim().toUpperCase();
-    if (clean.isEmpty()) clean = getDefaultCategoryNames()[static_cast<size_t>(catIdx)];
-    userPacks[static_cast<size_t>(packIndex)].categoryNames[static_cast<size_t>(catIdx)] = clean;
-    savePackConfigToDisk();
-    rebuildCatalogFromPacks();
-}
-
-int EnsembleXAudioProcessor::addFilesToPackCategory(int packIndex, int catIdx, const juce::StringArray& paths)
-{
-    const juce::ScopedLock sl(stateLock);
-    if (catIdx < 0 || catIdx >= kNumPackCategories) return 0;
-
     if (userPacks.empty())
         packIndex = createNewUserPack("MY PACK");
     if (packIndex < 0 || packIndex >= static_cast<int>(userPacks.size()))
         packIndex = 0;
 
-    auto& list = userPacks[static_cast<size_t>(packIndex)].categoryFiles[static_cast<size_t>(catIdx)];
+    auto& pk = userPacks[static_cast<size_t>(packIndex)];
+    juce::String clean = catName.trim().toUpperCase();
+    if (clean.isEmpty())
+    {
+        const char* pfx = (keySection == kSecDrums) ? "DRUM " : (keySection == kSecPerc ? "PERC " : "FX ");
+        clean = juce::String(pfx) + juce::String(pk.categories.size() + 1);
+    }
+
+    for (size_t i = 0; i < pk.categories.size(); ++i)
+        if (pk.categories[i].keySection == keySection && pk.categories[i].name.equalsIgnoreCase(clean))
+            return static_cast<int>(i);
+
+    CustomCategory c;
+    c.name = clean;
+    c.keySection = juce::jlimit(0, 2, keySection);
+    pk.categories.push_back(c);
+    bankHasUnsavedChanges.store(true);
+    return static_cast<int>(pk.categories.size()) - 1;
+}
+
+bool EnsembleXAudioProcessor::renameCategoryInPack(int packIndex, int catIndexInPack, const juce::String& newName)
+{
+    const juce::ScopedLock sl(stateLock);
+    if (packIndex < 0 || packIndex >= static_cast<int>(userPacks.size())) return false;
+    auto& pk = userPacks[static_cast<size_t>(packIndex)];
+    if (catIndexInPack < 0 || catIndexInPack >= static_cast<int>(pk.categories.size())) return false;
+
+    juce::String clean = newName.trim().toUpperCase();
+    if (clean.isEmpty()) return false;
+    pk.categories[static_cast<size_t>(catIndexInPack)].name = clean;
+    bankHasUnsavedChanges.store(true);
+    rebuildCatalogFromPacks();
+    return true;
+}
+
+void EnsembleXAudioProcessor::deleteCategoryFromPack(int packIndex, int catIndexInPack)
+{
+    const juce::ScopedLock sl(stateLock);
+    if (packIndex < 0 || packIndex >= static_cast<int>(userPacks.size())) return;
+    auto& pk = userPacks[static_cast<size_t>(packIndex)];
+    if (catIndexInPack < 0 || catIndexInPack >= static_cast<int>(pk.categories.size())) return;
+    pk.categories.erase(pk.categories.begin() + catIndexInPack);
+    bankHasUnsavedChanges.store(true);
+    rebuildCatalogFromPacks();
+}
+
+int EnsembleXAudioProcessor::addFilesToPackCategory(int packIndex, int catIndexInPack, const juce::StringArray& paths)
+{
+    const juce::ScopedLock sl(stateLock);
+    if (packIndex < 0 || packIndex >= static_cast<int>(userPacks.size())) return 0;
+    auto& pk = userPacks[static_cast<size_t>(packIndex)];
+    if (catIndexInPack < 0 || catIndexInPack >= static_cast<int>(pk.categories.size())) return 0;
+
+    auto& list = pk.categories[static_cast<size_t>(catIndexInPack)].sampleUids;
     int added = 0;
 
     auto addWav = [&](const juce::File& f) {
         const auto ext = f.getFileExtension().toLowerCase();
         if (ext != ".wav" && ext != ".aif" && ext != ".aiff" && ext != ".flac" && ext != ".ogg" && ext != ".mp3")
             return;
+        const juce::String uid = registerDiskFileLocked(f);
         for (const auto& ex : list)
-            if (ex == f) return;
-        list.push_back(f);
+            if (ex == uid) return;
+        list.push_back(uid);
         ++added;
     };
 
@@ -895,19 +1581,33 @@ int EnsembleXAudioProcessor::addFilesToPackCategory(int packIndex, int catIdx, c
 
     if (added > 0)
     {
-        savePackConfigToDisk();
+        bankHasUnsavedChanges.store(true);
         rebuildCatalogFromPacks();
     }
     return added;
 }
 
-void EnsembleXAudioProcessor::clearPackCategory(int packIndex, int catIdx)
+void EnsembleXAudioProcessor::removeSampleFromPackCategory(int packIndex, int catIndexInPack, int sampleRowIdx)
 {
     const juce::ScopedLock sl(stateLock);
     if (packIndex < 0 || packIndex >= static_cast<int>(userPacks.size())) return;
-    if (catIdx < 0 || catIdx >= kNumPackCategories) return;
-    userPacks[static_cast<size_t>(packIndex)].categoryFiles[static_cast<size_t>(catIdx)].clear();
-    savePackConfigToDisk();
+    auto& pk = userPacks[static_cast<size_t>(packIndex)];
+    if (catIndexInPack < 0 || catIndexInPack >= static_cast<int>(pk.categories.size())) return;
+    auto& list = pk.categories[static_cast<size_t>(catIndexInPack)].sampleUids;
+    if (sampleRowIdx < 0 || sampleRowIdx >= static_cast<int>(list.size())) return;
+    list.erase(list.begin() + sampleRowIdx);
+    bankHasUnsavedChanges.store(true);
+    rebuildCatalogFromPacks();
+}
+
+void EnsembleXAudioProcessor::clearPackCategory(int packIndex, int catIndexInPack)
+{
+    const juce::ScopedLock sl(stateLock);
+    if (packIndex < 0 || packIndex >= static_cast<int>(userPacks.size())) return;
+    auto& pk = userPacks[static_cast<size_t>(packIndex)];
+    if (catIndexInPack < 0 || catIndexInPack >= static_cast<int>(pk.categories.size())) return;
+    pk.categories[static_cast<size_t>(catIndexInPack)].sampleUids.clear();
+    bankHasUnsavedChanges.store(true);
     rebuildCatalogFromPacks();
 }
 
@@ -917,19 +1617,23 @@ void EnsembleXAudioProcessor::rebuildCatalogFromPacks()
     libraryCatalog.clear();
     for (const auto& pk : userPacks)
     {
-        for (int c = 0; c < kNumPackCategories; ++c)
+        for (const auto& cat : pk.categories)
         {
-            const auto& catLbl = pk.categoryNames[static_cast<size_t>(c)];
-            for (const auto& f : pk.categoryFiles[static_cast<size_t>(c)])
+            for (const auto& uid : cat.sampleUids)
             {
-                if (!f.existsAsFile()) continue;
+                auto it = sampleRegistry.find(uid);
+                if (it == sampleRegistry.end()) continue;
+                const auto& info = it->second;
+                if (!info.isEmbeddedInEnx() && !info.diskFile.existsAsFile())
+                    continue;
+
                 SampleEntry e;
-                e.id = f.getFullPathName();
-                e.displayName = f.getFileNameWithoutExtension();
-                e.file = f;
-                e.packName = pk.name;
-                e.categoryIndex = c;
-                e.categoryLabel = catLbl;
+                e.uid          = info.uid;
+                e.displayName  = info.displayName;
+                e.packName     = pk.name;
+                e.keySection   = cat.keySection;
+                e.categoryName = cat.name;
+                e.isEmbedded   = info.isEmbeddedInEnx();
                 libraryCatalog.push_back(e);
             }
         }
@@ -949,162 +1653,116 @@ std::vector<SampleEntry> EnsembleXAudioProcessor::getFilteredCatalogForCurrentPa
 }
 
 // =========================================================================
-// Dynamic Non-Repeating USE: Choices (White Keys = Drums, Black Keys = Perc)
+// Dynamic Non-Repeating USE: Choices (Matches Unlimited Custom Categories!)
 // =========================================================================
 
 std::vector<UseFilterChoice> EnsembleXAudioProcessor::getDynamicUseChoices(int groupIdx) const
 {
     std::vector<UseFilterChoice> choices;
+    int targetSec = kSecDrums;
     if (groupIdx == kFXGroupIndex)
-    {
-        choices.push_back({ "IMPACTS / FX", (1 << kFXCategoryIndex) });
-        return choices;
-    }
+        targetSec = kSecFX;
+    else if (groupIdx >= 0 && groupIdx < kNumDrumGroups && getGroupKeyPairs()[static_cast<size_t>(groupIdx)].isBlackPair)
+        targetSec = kSecPerc;
 
-    const bool isBlackPerc = (groupIdx >= 0 && groupIdx < kNumDrumGroups) &&
-                             getGroupKeyPairs()[static_cast<size_t>(groupIdx)].isBlackPair;
-    const int baseCat = isBlackPerc ? 4 : 0;
-
-    // Determine category labels & which of the 4 buckets actually contain samples
-    std::array<juce::String, 4> names;
-    std::array<bool, 4> hasSamples = { false, false, false, false };
-
-    const auto defNames = getDefaultCategoryNames();
-    for (int i = 0; i < 4; ++i)
-        names[static_cast<size_t>(i)] = defNames[static_cast<size_t>(baseCat + i)];
-
-    // If a specific pack is active, use its exact custom category names!
-    if (!activePackName.equalsIgnoreCase("ALL"))
-    {
-        for (const auto& pk : userPacks)
-        {
-            if (pk.name.equalsIgnoreCase(activePackName))
-            {
-                for (int i = 0; i < 4; ++i)
-                    names[static_cast<size_t>(i)] = pk.categoryNames[static_cast<size_t>(baseCat + i)];
-                break;
-            }
-        }
-    }
-
+    // Collect distinct category names that have samples in this section & active pack
+    juce::StringArray catNames;
     for (const auto& e : libraryCatalog)
     {
         if (!activePackName.equalsIgnoreCase("ALL") && !e.packName.equalsIgnoreCase(activePackName))
             continue;
-        if (e.categoryIndex >= baseCat && e.categoryIndex < baseCat + 4)
-            hasSamples[static_cast<size_t>(e.categoryIndex - baseCat)] = true;
+        if (e.keySection != targetSec) continue;
+        if (!catNames.contains(e.categoryName, true))
+            catNames.add(e.categoryName);
     }
 
-    // Collect non-empty indices (if all empty, show all 4 so menu isn't blank)
-    std::vector<int> present;
-    for (int i = 0; i < 4; ++i)
-        if (hasSamples[static_cast<size_t>(i)]) present.push_back(i);
-    if (present.empty())
-        present = { 0, 1, 2, 3 };
-
-    // 1. Single categories (A, B, C, D)
-    for (int idx : present)
-        choices.push_back({ names[static_cast<size_t>(idx)], (1 << (baseCat + idx)) });
-
-    // 2. Non-repeating pairs (A & B, A & C, B & C...)
-    for (size_t a = 0; a < present.size(); ++a)
+    // Fallback: include defined category names even if empty so menu still reflects user's names
+    if (catNames.isEmpty())
     {
-        for (size_t b = a + 1; b < present.size(); ++b)
+        for (const auto& pk : userPacks)
         {
-            const int ia = present[a];
-            const int ib = present[b];
-            choices.push_back({ names[static_cast<size_t>(ia)] + " & " + names[static_cast<size_t>(ib)],
-                                (1 << (baseCat + ia)) | (1 << (baseCat + ib)) });
+            if (!activePackName.equalsIgnoreCase("ALL") && !pk.name.equalsIgnoreCase(activePackName))
+                continue;
+            for (const auto& cat : pk.categories)
+                if (cat.keySection == targetSec && !catNames.contains(cat.name, true))
+                    catNames.add(cat.name);
         }
     }
 
-    // 3. Any Size / Any Type
-    int allMask = 0;
-    for (int i = 0; i < 4; ++i) allMask |= (1 << (baseCat + i));
-    choices.push_back({ isBlackPerc ? "Any Perc Type" : "Any Size", allMask });
+    // 1. Single categories
+    for (const auto& nm : catNames)
+    {
+        UseFilterChoice uc;
+        uc.label = nm;
+        uc.matchCategories.add(nm);
+        choices.push_back(uc);
+    }
+
+    // 2. Non-repeating pairs (A & B, A & C, B & C...)
+    const int pairCap = std::min(catNames.size(), 8);
+    for (int a = 0; a < pairCap; ++a)
+    {
+        for (int b = a + 1; b < pairCap; ++b)
+        {
+            UseFilterChoice uc;
+            uc.label = catNames[a] + " & " + catNames[b];
+            uc.matchCategories.add(catNames[a]);
+            uc.matchCategories.add(catNames[b]);
+            choices.push_back(uc);
+        }
+    }
+
+    // 3. Any in this section
+    UseFilterChoice anyChoice;
+    anyChoice.label = (targetSec == kSecFX) ? "Any FX" : (targetSec == kSecPerc ? "Any Perc Type" : "Any Size");
+    choices.push_back(anyChoice);
 
     return choices;
 }
 
 // =========================================================================
-// Group Load/Unload RAM, Individual Dice & Global Globe Sync
+// Group RAM Load/Unload & NO-REPEAT DICE SHUFFLE
 // =========================================================================
-
-std::shared_ptr<const SampleBufferData> EnsembleXAudioProcessor::getOrLoadSample(const juce::String& sampleId)
-{
-    if (sampleId.isEmpty()) return nullptr;
-
-    auto it = audioCache.find(sampleId);
-    if (it != audioCache.end())
-        return it->second;
-
-    juce::File targetFile(sampleId);
-    if (!targetFile.existsAsFile()) return nullptr;
-
-    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(targetFile));
-    if (reader == nullptr || reader->lengthInSamples <= 0) return nullptr;
-
-    const int maxSamples = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, static_cast<juce::int64>(reader->sampleRate * 12.0)));
-    auto loaded = std::make_shared<SampleBufferData>();
-    loaded->id = sampleId;
-    loaded->sampleRate = reader->sampleRate;
-    const int numCh = std::min(2, static_cast<int>(reader->numChannels));
-    loaded->buffer.setSize(numCh, maxSamples);
-    reader->read(&loaded->buffer, 0, maxSamples, 0, true, numCh > 1);
-
-    audioCache[sampleId] = loaded;
-    purgeUnusedSamplesFromRam();
-    return loaded;
-}
-
-void EnsembleXAudioProcessor::purgeUnusedSamplesFromRam()
-{
-    std::unordered_map<juce::String, bool> inUse;
-    for (const auto& g : groups)
-    {
-        if (g.unloadedFromRam) continue;
-        for (const auto& s : g.slots)
-            if (s.sampleId.isNotEmpty() && s.cachedAudio != nullptr)
-                inUse[s.sampleId] = true;
-    }
-
-    for (auto it = audioCache.begin(); it != audioCache.end(); )
-    {
-        if (inUse.find(it->first) == inUse.end())
-            it = audioCache.erase(it);
-        else
-            ++it;
-    }
-
-    size_t totalBytes = 0;
-    for (const auto& kv : audioCache)
-        if (kv.second != nullptr)
-            totalBytes += kv.second->memoryBytes();
-    loadedRamBytes.store(totalBytes);
-}
 
 void EnsembleXAudioProcessor::toggleGroupRamLoaded(int groupIdx)
 {
     if (groupIdx < 0 || groupIdx >= kTotalGroupBanks) return;
-    const juce::ScopedLock sl(stateLock);
-    auto& grp = groups[static_cast<size_t>(groupIdx)];
-    grp.unloadedFromRam = !grp.unloadedFromRam;
 
-    if (grp.unloadedFromRam)
+    bool nowUnloaded = false;
+    std::vector<std::pair<int, juce::String>> toReload;
     {
-        for (auto& s : grp.slots)
-            s.cachedAudio.reset();
+        const juce::ScopedLock sl(stateLock);
+        auto& grp = groups[static_cast<size_t>(groupIdx)];
+        grp.unloadedFromRam = !grp.unloadedFromRam;
+        nowUnloaded = grp.unloadedFromRam;
+
+        if (nowUnloaded)
+        {
+            for (auto& s : grp.slots) s.cachedAudio.reset();
+            purgeUnusedSamplesFromRamLocked();
+        }
+        else
+        {
+            for (int s = 0; s < kNumSlotsPerGroup; ++s)
+                if (grp.slots[static_cast<size_t>(s)].sampleId.isNotEmpty())
+                    toReload.emplace_back(s, grp.slots[static_cast<size_t>(s)].sampleId);
+        }
     }
-    else
+
+    if (!nowUnloaded)
     {
-        for (auto& s : grp.slots)
-            if (s.sampleId.isNotEmpty())
-                s.cachedAudio = getOrLoadSample(s.sampleId);
+        for (const auto& item : toReload)
+        {
+            auto audio = loadSampleAudio(item.second);
+            const juce::ScopedLock sl(stateLock);
+            groups[static_cast<size_t>(groupIdx)].slots[static_cast<size_t>(item.first)].cachedAudio = audio;
+        }
+        const juce::ScopedLock sl(stateLock);
+        purgeUnusedSamplesFromRamLocked();
     }
-    purgeUnusedSamplesFromRam();
 }
 
-void EnsembleXAudioProcessor::applyPanningToGroup(int groupIdx)
+void EnsembleXAudioProcessor::applyPanningToGroupLocked(int groupIdx)
 {
     if (groupIdx < 0 || groupIdx >= kTotalGroupBanks) return;
     auto& grp = groups[static_cast<size_t>(groupIdx)];
@@ -1124,39 +1782,25 @@ void EnsembleXAudioProcessor::applyPanningToGroup(int groupIdx)
 
         switch (grp.createPanMode)
         {
-            case 0: // Wide, Even Spread (-0.85 .. +0.85)
-                slot.pan = juce::jmap(frac, 0.0f, 1.0f, -0.85f, 0.85f);
-                break;
-            case 1: // Wide, Center Empty (Pushes all layers outside center: -0.9..-0.35 or +0.35..+0.9)
+            case 0: slot.pan = juce::jmap(frac, 0.0f, 1.0f, -0.85f, 0.85f); break;
+            case 1:
             {
                 const bool left = (i % 2 == 0);
                 const float mag = 0.38f + uiRng.nextFloat() * 0.55f;
                 slot.pan = left ? -mag : mag;
                 break;
             }
-            case 2: // Narrow (-0.28 .. +0.28)
-                slot.pan = juce::jmap(frac, 0.0f, 1.0f, -0.28f, 0.28f);
-                break;
-            case 3: // Center
-                slot.pan = 0.0f;
-                break;
-            case 4: // Left, Even Spread (-0.90 .. -0.15)
-                slot.pan = juce::jmap(frac, 0.0f, 1.0f, -0.90f, -0.15f);
-                break;
-            case 5: // Left, Narrow (-0.55 .. -0.25)
-                slot.pan = juce::jmap(frac, 0.0f, 1.0f, -0.55f, -0.25f);
-                break;
-            case 6: // Right, Even Spread (+0.15 .. +0.90)
-                slot.pan = juce::jmap(frac, 0.0f, 1.0f, 0.15f, 0.90f);
-                break;
-            default: // Right, Narrow (+0.25 .. +0.55)
-                slot.pan = juce::jmap(frac, 0.0f, 1.0f, 0.25f, 0.55f);
-                break;
+            case 2: slot.pan = juce::jmap(frac, 0.0f, 1.0f, -0.28f, 0.28f); break;
+            case 3: slot.pan = 0.0f; break;
+            case 4: slot.pan = juce::jmap(frac, 0.0f, 1.0f, -0.90f, -0.15f); break;
+            case 5: slot.pan = juce::jmap(frac, 0.0f, 1.0f, -0.55f, -0.25f); break;
+            case 6: slot.pan = juce::jmap(frac, 0.0f, 1.0f,  0.15f,  0.90f); break;
+            default: slot.pan = juce::jmap(frac, 0.0f, 1.0f, 0.25f,  0.55f); break;
         }
     }
 }
 
-void EnsembleXAudioProcessor::applyPitchRandToGroup(int groupIdx)
+void EnsembleXAudioProcessor::applyPitchRandToGroupLocked(int groupIdx)
 {
     if (groupIdx < 0 || groupIdx >= kTotalGroupBanks) return;
     auto& grp = groups[static_cast<size_t>(groupIdx)];
@@ -1177,73 +1821,153 @@ void EnsembleXAudioProcessor::applyPitchRandToGroup(int groupIdx)
 void EnsembleXAudioProcessor::randomizeGroupFull(int groupIdx)
 {
     if (groupIdx < 0 || groupIdx >= kTotalGroupBanks) return;
-    const juce::ScopedLock sl(stateLock);
-    if (libraryCatalog.empty()) return;
 
-    auto& grp = groups[static_cast<size_t>(groupIdx)];
-    grp.unloadedFromRam = false;
+    // 1. Collect deduplicated eligible sample pool under stateLock
+    std::vector<SampleEntry> pool;
+    std::unordered_set<juce::String> lockedUids;
+    int numInst = 4;
 
-    const auto useChoices = getDynamicUseChoices(groupIdx);
-    const int useIdx = juce::jlimit(0, std::max(0, static_cast<int>(useChoices.size()) - 1), grp.createUseIndex);
-    const int mask = useChoices.empty() ? 0x1FF : useChoices[static_cast<size_t>(useIdx)].mask;
+    {
+        const juce::ScopedLock sl(stateLock);
+        if (libraryCatalog.empty()) return;
 
-    auto collectPool = [&](bool strictPack, bool strictMask) -> std::vector<const SampleEntry*> {
-        std::vector<const SampleEntry*> pool;
-        for (const auto& e : libraryCatalog)
-        {
-            if (strictPack && !activePackName.equalsIgnoreCase("ALL") && !e.packName.equalsIgnoreCase(activePackName))
-                continue;
-            if (strictMask && ((mask & (1 << e.categoryIndex)) == 0))
-                continue;
-            pool.push_back(&e);
-        }
-        return pool;
-    };
+        auto& grp = groups[static_cast<size_t>(groupIdx)];
+        numInst = juce::jlimit(1, kNumSlotsPerGroup, grp.createNumInstruments);
+        for (const auto& s : grp.slots)
+            if (s.locked && s.sampleId.isNotEmpty())
+                lockedUids.insert(s.sampleId);
 
-    auto pool = collectPool(true, true);
-    if (pool.empty()) pool = collectPool(true, false);
-    if (pool.empty()) pool = collectPool(false, true);
-    if (pool.empty()) pool = collectPool(false, false);
+        const auto useChoices = getDynamicUseChoices(groupIdx);
+        const int useIdx = juce::jlimit(0, std::max(0, static_cast<int>(useChoices.size()) - 1), grp.createUseIndex);
+        const auto matchCats = useChoices.empty() ? juce::StringArray{} : useChoices[static_cast<size_t>(useIdx)].matchCategories;
+
+        int targetSec = kSecDrums;
+        if (groupIdx == kFXGroupIndex) targetSec = kSecFX;
+        else if (getGroupKeyPairs()[static_cast<size_t>(groupIdx)].isBlackPair) targetSec = kSecPerc;
+
+        auto collectPool = [&](bool strictPack, bool strictSec, bool strictCat) -> std::vector<SampleEntry> {
+            std::vector<SampleEntry> out;
+            std::unordered_set<juce::String> seen;
+            for (const auto& e : libraryCatalog)
+            {
+                if (strictPack && !activePackName.equalsIgnoreCase("ALL") && !e.packName.equalsIgnoreCase(activePackName))
+                    continue;
+                if (strictSec && e.keySection != targetSec)
+                    continue;
+                if (strictCat && !matchCats.isEmpty() && !matchCats.contains(e.categoryName, true))
+                    continue;
+                if (seen.insert(e.uid).second)
+                    out.push_back(e);
+            }
+            return out;
+        };
+
+        pool = collectPool(true, true, true);
+        if (pool.empty()) pool = collectPool(true, true, false);
+        if (pool.empty()) pool = collectPool(true, false, false);
+        if (pool.empty()) pool = collectPool(false, true, true);
+        if (pool.empty()) pool = collectPool(false, false, false);
+    }
+
     if (pool.empty()) return;
 
-    const int numInst = juce::jlimit(1, kNumSlotsPerGroup, grp.createNumInstruments);
+    // 2. NO-REPEAT FISHER-YATES SHUFFLE!
+    // Exclude already-locked sample UIDs first (unless that empties the pool)
+    std::vector<SampleEntry> uniqueDeck;
+    for (const auto& e : pool)
+        if (lockedUids.find(e.uid) == lockedUids.end())
+            uniqueDeck.push_back(e);
+    if (uniqueDeck.empty())
+        uniqueDeck = pool;
 
+    auto shuffleDeck = [&](std::vector<SampleEntry>& deck) {
+        for (int i = static_cast<int>(deck.size()) - 1; i > 0; --i)
+        {
+            const int j = uiRng.nextInt(i + 1);
+            std::swap(deck[static_cast<size_t>(i)], deck[static_cast<size_t>(j)]);
+        }
+    };
+
+    shuffleDeck(uniqueDeck);
+
+    // Pick sequentially from shuffled deck: ZERO duplicates while deck has unique items!
+    // Only reshuffles and wraps when numInst > uniqueDeck.size() (e.g. 6 slots with 5 snares).
+    std::array<std::pair<bool, SampleEntry>, kNumSlotsPerGroup> picks;
+    size_t deckCursor = 0;
+    juce::String lastPickedUid;
+
+    {
+        const juce::ScopedLock sl(stateLock);
+        const auto& grp = groups[static_cast<size_t>(groupIdx)];
+        for (int s = 0; s < kNumSlotsPerGroup; ++s)
+        {
+            if (grp.slots[static_cast<size_t>(s)].locked || s >= numInst)
+            {
+                picks[static_cast<size_t>(s)].first = false;
+                continue;
+            }
+            if (deckCursor >= uniqueDeck.size())
+            {
+                // All unique samples exhausted -> reshuffle full pool for remaining extra slots
+                uniqueDeck = pool;
+                shuffleDeck(uniqueDeck);
+                if (uniqueDeck.size() > 1 && uniqueDeck[0].uid == lastPickedUid)
+                    std::swap(uniqueDeck[0], uniqueDeck[1]);
+                deckCursor = 0;
+            }
+            picks[static_cast<size_t>(s)] = { true, uniqueDeck[deckCursor++] };
+            lastPickedUid = picks[static_cast<size_t>(s)].second.uid;
+        }
+    }
+
+    // 3. Pre-load chosen audio buffers OUTSIDE stateLock
+    std::array<std::shared_ptr<const SampleBufferData>, kNumSlotsPerGroup> loadedBufs;
     for (int s = 0; s < kNumSlotsPerGroup; ++s)
+        if (picks[static_cast<size_t>(s)].first)
+            loadedBufs[static_cast<size_t>(s)] = loadSampleAudio(picks[static_cast<size_t>(s)].second.uid);
+
+    // 4. Commit atomically under stateLock
     {
-        auto& slot = grp.slots[static_cast<size_t>(s)];
-        if (slot.locked) continue; // Respect Slot Lock!
+        const juce::ScopedLock sl(stateLock);
+        auto& grp = groups[static_cast<size_t>(groupIdx)];
+        grp.unloadedFromRam = false;
 
-        slot.mute = false;
-        slot.solo = false;
-
-        if (s < numInst)
+        for (int s = 0; s < kNumSlotsPerGroup; ++s)
         {
-            const auto* pick = pool[static_cast<size_t>(uiRng.nextInt(static_cast<int>(pool.size())))];
-            slot.sampleId = pick->id;
-            slot.sampleName = pick->displayName;
-            slot.categoryIndex = pick->categoryIndex;
-            slot.categoryTag = pick->categoryLabel;
-            slot.cachedAudio = getOrLoadSample(pick->id);
-            slot.volume = 0.76f + uiRng.nextFloat() * 0.24f;
-        }
-        else
-        {
-            slot.sampleId.clear();
-            slot.sampleName = "EMPTY";
-            slot.categoryTag = "-";
-            slot.cachedAudio.reset();
-            slot.volume = 0.85f;
-            slot.pan = 0.0f;
-            slot.tuneSemi = 0.0f;
-        }
-    }
+            auto& slot = grp.slots[static_cast<size_t>(s)];
+            if (slot.locked) continue;
 
-    if (groupIdx != kFXGroupIndex)
-    {
-        applyPanningToGroup(groupIdx);
-        applyPitchRandToGroup(groupIdx);
+            slot.mute = false;
+            slot.solo = false;
+
+            if (picks[static_cast<size_t>(s)].first && loadedBufs[static_cast<size_t>(s)] != nullptr)
+            {
+                const auto& pick = picks[static_cast<size_t>(s)].second;
+                slot.sampleId    = pick.uid;
+                slot.sampleName  = pick.displayName;
+                slot.categoryTag = pick.categoryName;
+                slot.cachedAudio = loadedBufs[static_cast<size_t>(s)];
+                slot.volume      = 0.76f + uiRng.nextFloat() * 0.24f;
+            }
+            else if (s >= numInst)
+            {
+                slot.sampleId.clear();
+                slot.sampleName = "EMPTY";
+                slot.categoryTag = "-";
+                slot.cachedAudio.reset();
+                slot.volume = 0.85f;
+                slot.pan = 0.0f;
+                slot.tuneSemi = 0.0f;
+            }
+        }
+
+        if (groupIdx != kFXGroupIndex)
+        {
+            applyPanningToGroupLocked(groupIdx);
+            applyPitchRandToGroupLocked(groupIdx);
+        }
+        purgeUnusedSamplesFromRamLocked();
     }
-    purgeUnusedSamplesFromRam();
 }
 
 void EnsembleXAudioProcessor::diceGroupNumberOfInstruments(int groupIdx)
@@ -1274,7 +1998,7 @@ void EnsembleXAudioProcessor::diceGroupPitchOnly(int groupIdx)
     const juce::ScopedLock sl(stateLock);
     const auto& specs = getPitchRandSpecs();
     groups[static_cast<size_t>(groupIdx)].createPitchIdx = uiRng.nextInt(static_cast<int>(specs.size()));
-    applyPitchRandToGroup(groupIdx);
+    applyPitchRandToGroupLocked(groupIdx);
 }
 
 void EnsembleXAudioProcessor::diceGroupPanOnly(int groupIdx)
@@ -1282,7 +2006,7 @@ void EnsembleXAudioProcessor::diceGroupPanOnly(int groupIdx)
     if (groupIdx < 0 || groupIdx >= kTotalGroupBanks) return;
     const juce::ScopedLock sl(stateLock);
     groups[static_cast<size_t>(groupIdx)].createPanMode = uiRng.nextInt(getPanningModeNames().size());
-    applyPanningToGroup(groupIdx);
+    applyPanningToGroupLocked(groupIdx);
 }
 
 void EnsembleXAudioProcessor::applyEnvelopeToAllIfGlobal(int sourceGroupIdx)
@@ -1312,33 +2036,30 @@ void EnsembleXAudioProcessor::applyUnityToAllIfGlobal(int sourceGroupIdx)
     }
 }
 
-void EnsembleXAudioProcessor::assignSlotSample(int groupIdx, int slotIdx, const juce::String& sampleId)
+void EnsembleXAudioProcessor::assignSlotSample(int groupIdx, int slotIdx, const juce::String& sampleUid)
 {
     if (groupIdx < 0 || groupIdx >= kTotalGroupBanks || slotIdx < 0 || slotIdx >= kNumSlotsPerGroup) return;
-    const juce::ScopedLock sl(stateLock);
 
+    auto audio = sampleUid.isNotEmpty() ? loadSampleAudio(sampleUid) : nullptr;
+
+    const juce::ScopedLock sl(stateLock);
     auto& grp = groups[static_cast<size_t>(groupIdx)];
     grp.unloadedFromRam = false;
 
-    std::shared_ptr<const SampleBufferData> audio;
     juce::String dispName = "EMPTY";
     juce::String catTag = "-";
-    int catIdx = 0;
-
-    if (sampleId.isNotEmpty())
+    if (sampleUid.isNotEmpty())
     {
         for (const auto& e : libraryCatalog)
-            if (e.id == sampleId) { dispName = e.displayName; catIdx = e.categoryIndex; catTag = e.categoryLabel; break; }
-        audio = getOrLoadSample(sampleId);
+            if (e.uid == sampleUid) { dispName = e.displayName; catTag = e.categoryName; break; }
     }
 
     auto& slot = grp.slots[static_cast<size_t>(slotIdx)];
-    slot.sampleId = (audio != nullptr ? sampleId : juce::String());
-    slot.sampleName = (audio != nullptr ? dispName : juce::String("EMPTY"));
-    slot.categoryIndex = catIdx;
+    slot.sampleId    = (audio != nullptr ? sampleUid : juce::String());
+    slot.sampleName  = (audio != nullptr ? dispName : juce::String("EMPTY"));
     slot.categoryTag = (audio != nullptr ? catTag : juce::String("-"));
     slot.cachedAudio = audio;
-    purgeUnusedSamplesFromRam();
+    purgeUnusedSamplesFromRamLocked();
 }
 
 void EnsembleXAudioProcessor::clearGroup(int groupIdx)
@@ -1359,7 +2080,7 @@ void EnsembleXAudioProcessor::clearGroup(int groupIdx)
         slot.pan = 0.0f;
         slot.tuneSemi = 0.0f;
     }
-    purgeUnusedSamplesFromRam();
+    purgeUnusedSamplesFromRamLocked();
 }
 
 void EnsembleXAudioProcessor::clearAllGroups()
@@ -1371,6 +2092,7 @@ void EnsembleXAudioProcessor::clearAllGroups()
         if (g == kFXGroupIndex)
             groups[static_cast<size_t>(g)].createNumInstruments = 10;
     }
+    for (auto& pr : perfRuntime) pr = GroupPerformRuntime{};
     audioCache.clear();
     loadedRamBytes.store(0);
 }
@@ -1396,79 +2118,122 @@ void EnsembleXAudioProcessor::pasteGroup(int groupIdx)
     if (!hasClipboard || groupIdx < 0 || groupIdx >= kTotalGroupBanks) return;
     const juce::ScopedLock sl(stateLock);
     groups[static_cast<size_t>(groupIdx)] = clipboardGroup;
-    purgeUnusedSamplesFromRam();
+    purgeUnusedSamplesFromRamLocked();
 }
 
 // =========================================================================
-// Preset Manager & XML State
+// Embedded Preset Manager (Stored Right Inside the .enx Soundbank!)
 // =========================================================================
 
-juce::File EnsembleXAudioProcessor::getPresetsRootDirectory() const
+std::vector<int> EnsembleXAudioProcessor::getPresetIndicesForActivePack() const
 {
-    auto dir = getActiveDataFolder().getChildFile("Presets");
-    dir.createDirectory();
-    return dir;
-}
-
-std::vector<juce::File> EnsembleXAudioProcessor::getPresetsForActivePack() const
-{
-    std::vector<juce::File> result;
-    auto root = getPresetsRootDirectory();
-    juce::Array<juce::File> files;
-    if (activePackName.equalsIgnoreCase("ALL"))
-        root.findChildFiles(files, juce::File::findFiles, true, "*.enx");
-    else
+    std::vector<int> res;
+    for (int i = 0; i < static_cast<int>(embeddedPresets.size()); ++i)
     {
-        auto packDir = root.getChildFile(activePackName);
-        if (packDir.isDirectory())
-            packDir.findChildFiles(files, juce::File::findFiles, false, "*.enx");
+        const auto& pr = embeddedPresets[static_cast<size_t>(i)];
+        if (activePackName.equalsIgnoreCase("ALL") || pr.packName.equalsIgnoreCase(activePackName) || pr.packName.equalsIgnoreCase("ALL"))
+            res.push_back(i);
     }
-    files.sort();
-    for (const auto& f : files) result.push_back(f);
-    return result;
+    return res;
 }
 
-bool EnsembleXAudioProcessor::saveNamedPreset(const juce::String& presetName, const juce::String& targetPack)
+bool EnsembleXAudioProcessor::saveEmbeddedPreset(const juce::String& presetName, const juce::String& targetPack)
 {
-    juce::String clean = juce::File::createLegalFileName(presetName.trim());
-    if (clean.isEmpty()) clean = "UNTITLED";
-    juce::String folderName = targetPack.trim().isEmpty() ? "ALL" : juce::File::createLegalFileName(targetPack.trim());
-    auto dir = getPresetsRootDirectory().getChildFile(folderName);
-    dir.createDirectory();
-    auto file = dir.getChildFile(clean + ".enx");
-    currentPresetName = clean.toUpperCase();
-    std::unique_ptr<juce::XmlElement> xml(createStateXml());
-    return xml != nullptr && xml->writeTo(file);
-}
+    juce::String clean = presetName.trim().toUpperCase();
+    if (clean.isEmpty() || clean == "DEFAULT") clean = "UNTITLED";
+    juce::String pkName = targetPack.trim().isEmpty() ? "ALL" : targetPack.trim().toUpperCase();
 
-bool EnsembleXAudioProcessor::deleteNamedPreset(const juce::String& presetName, const juce::String& targetPack)
-{
-    juce::String clean = juce::File::createLegalFileName(presetName.trim());
-    if (clean.isEmpty()) return false;
-    juce::String folderName = targetPack.trim().isEmpty() ? "ALL" : juce::File::createLegalFileName(targetPack.trim());
-    auto file = getPresetsRootDirectory().getChildFile(folderName).getChildFile(clean + ".enx");
-    return file.existsAsFile() && file.deleteFile();
-}
+    {
+        const juce::ScopedLock sl(stateLock);
+        currentPresetName = clean;
+        std::unique_ptr<juce::XmlElement> xml(createStateXmlLocked());
+        if (xml == nullptr) return false;
+        const juce::String xmlStr = xml->toString(juce::XmlElement::TextFormat().singleLine());
 
-bool EnsembleXAudioProcessor::loadPresetFile(const juce::File& file)
-{
-    if (!file.existsAsFile()) return false;
-    std::unique_ptr<juce::XmlElement> xml(juce::XmlDocument::parse(file));
-    if (xml == nullptr) return false;
-    applyStateXml(*xml);
+        bool replaced = false;
+        for (auto& ep : embeddedPresets)
+        {
+            if (ep.name.equalsIgnoreCase(clean) && ep.packName.equalsIgnoreCase(pkName))
+            {
+                ep.xmlData = xmlStr;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced)
+            embeddedPresets.push_back({ clean, pkName, xmlStr });
+        bankHasUnsavedChanges.store(true);
+    }
+
+    // Auto-update the loaded .enx monolith immediately if one is already saved on disk
+    if (currentEnxFile.existsAsFile())
+    {
+        juce::String err;
+        saveMonolithEnx(currentEnxFile, err);
+    }
     return true;
 }
 
-juce::XmlElement* EnsembleXAudioProcessor::createStateXml()
+bool EnsembleXAudioProcessor::deleteEmbeddedPreset(const juce::String& presetName, const juce::String& targetPack)
+{
+    juce::String clean = presetName.trim().toUpperCase();
+    juce::String pkName = targetPack.trim().isEmpty() ? "ALL" : targetPack.trim().toUpperCase();
+    bool removed = false;
+
+    {
+        const juce::ScopedLock sl(stateLock);
+        for (auto it = embeddedPresets.begin(); it != embeddedPresets.end(); ++it)
+        {
+            if (it->name.equalsIgnoreCase(clean) && (pkName == "ALL" || it->packName.equalsIgnoreCase(pkName)))
+            {
+                embeddedPresets.erase(it);
+                removed = true;
+                bankHasUnsavedChanges.store(true);
+                break;
+            }
+        }
+    }
+
+    if (removed && currentEnxFile.existsAsFile())
+    {
+        juce::String err;
+        saveMonolithEnx(currentEnxFile, err);
+    }
+    return removed;
+}
+
+bool EnsembleXAudioProcessor::loadEmbeddedPresetByIndex(int presetIdx)
+{
+    juce::String xmlStr;
+    {
+        const juce::ScopedLock sl(stateLock);
+        if (presetIdx < 0 || presetIdx >= static_cast<int>(embeddedPresets.size())) return false;
+        xmlStr = embeddedPresets[static_cast<size_t>(presetIdx)].xmlData;
+    }
+    if (auto xml = juce::XmlDocument::parse(xmlStr))
+    {
+        applyStateXml(*xml, false);
+        return true;
+    }
+    return false;
+}
+
+// =========================================================================
+// XML State Serialization (Preserves Mono Bass, Per-Group PERFORM, EQ, Bank Link)
+// =========================================================================
+
+juce::XmlElement* EnsembleXAudioProcessor::createStateXmlLocked()
 {
     auto* root = new juce::XmlElement("EnsembleXState");
-    root->setAttribute("version", "1.0.3");
+    root->setAttribute("version", "1.0.4");
+    root->setAttribute("enxFile", currentEnxFile.getFullPathName());
     root->setAttribute("presetName", currentPresetName);
     root->setAttribute("activePackName", activePackName);
     root->setAttribute("activeTheme", activeThemeIndex.load());
     root->setAttribute("uiScale", uiScaleMode.load());
     root->setAttribute("driveOn", driveOn.load());
     root->setAttribute("widthOn", widthOn.load());
+    root->setAttribute("monoBassOn", monoBassOn.load());
     root->setAttribute("reverbOn", reverbOn.load());
     root->setAttribute("reverbMode", reverbMode.load());
     root->setAttribute("globEnv", globalEnvelopeMode.load());
@@ -1516,6 +2281,10 @@ juce::XmlElement* EnsembleXAudioProcessor::createStateXml()
         gXml->setAttribute("unld", grp.unloadedFromRam);
         gXml->setAttribute("mute", grp.mute);
         gXml->setAttribute("solo", grp.solo);
+        gXml->setAttribute("pMd", grp.performMode);
+        gXml->setAttribute("pSy", grp.performSync);
+        gXml->setAttribute("pRt", grp.performRateIdx);
+        gXml->setAttribute("pDp", grp.performDepth);
         gXml->setAttribute("lfOn", grp.lowFilterOn);
         gXml->setAttribute("lfMd", grp.lowFilterMode);
         gXml->setAttribute("lfFr", grp.lowFilterFreq);
@@ -1557,188 +2326,165 @@ juce::XmlElement* EnsembleXAudioProcessor::createStateXml()
     return root;
 }
 
-void EnsembleXAudioProcessor::applyStateXml(const juce::XmlElement& xml)
+void EnsembleXAudioProcessor::applyStateXml(const juce::XmlElement& xml, bool allowReloadBank)
 {
     if (!xml.hasTagName("EnsembleXState")) return;
 
+    if (allowReloadBank)
+    {
+        const juce::File savedEnx(xml.getStringAttribute("enxFile"));
+        if (savedEnx.existsAsFile() && savedEnx != currentEnxFile)
+        {
+            juce::String err;
+            loadMonolithEnx(savedEnx, err);
+        }
+    }
+
+    // Collect needed sample UIDs to pre-load OUTSIDE stateLock
+    std::vector<std::tuple<int, int, juce::String>> samplesToLoad;
+
+    {
+        const juce::ScopedLock sl(stateLock);
+        currentPresetName = xml.getStringAttribute("presetName", "DEFAULT");
+        activePackName    = xml.getStringAttribute("activePackName", "ALL");
+        activeThemeIndex.store(juce::jlimit(0, 9, xml.getIntAttribute("activeTheme", defaultThemeIndex.load())));
+        uiScaleMode.store(juce::jlimit(0, 2, xml.getIntAttribute("uiScale", uiScaleMode.load())));
+        driveOn.store(xml.getBoolAttribute("driveOn", true));
+        widthOn.store(xml.getBoolAttribute("widthOn", true));
+        monoBassOn.store(xml.getBoolAttribute("monoBassOn", true));
+        reverbOn.store(xml.getBoolAttribute("reverbOn", true));
+        reverbMode.store(juce::jlimit(0, kNumReverbPresets - 1, xml.getIntAttribute("reverbMode", 0)));
+        globalEnvelopeMode.store(xml.getBoolAttribute("globEnv", false));
+        globalUnityMode.store(xml.getBoolAttribute("globUni", false));
+
+        if (auto* paramsXml = xml.getChildByName(apvts.state.getType().toString()))
+            apvts.replaceState(juce::ValueTree::fromXml(*paramsXml));
+
+        if (auto* eqXml = xml.getChildByName("MasterEQ"))
+        {
+            masterEQ.enabled       = eqXml->getBoolAttribute("en", true);
+            masterEQ.hpCutoffHz    = static_cast<float>(eqXml->getDoubleAttribute("hpC", 24.0));
+            masterEQ.hpPole        = juce::jlimit(0, 2, eqXml->getIntAttribute("hpP", 0));
+            masterEQ.hpRes         = static_cast<float>(eqXml->getDoubleAttribute("hpR", 0.707));
+            masterEQ.lowFreqHz     = static_cast<float>(eqXml->getDoubleAttribute("lF", 90.0));
+            masterEQ.lowIsPeak     = eqXml->getBoolAttribute("lPk", false);
+            masterEQ.lowGainDb     = static_cast<float>(eqXml->getDoubleAttribute("lG", 0.0));
+            masterEQ.lowMidFreqHz  = static_cast<float>(eqXml->getDoubleAttribute("lmF", 480.0));
+            masterEQ.lowMidQ       = static_cast<float>(eqXml->getDoubleAttribute("lmQ", 1.1));
+            masterEQ.lowMidGainDb  = static_cast<float>(eqXml->getDoubleAttribute("lmG", 0.0));
+            masterEQ.highMidFreqHz = static_cast<float>(eqXml->getDoubleAttribute("hmF", 2400.0));
+            masterEQ.highMidQ      = static_cast<float>(eqXml->getDoubleAttribute("hmQ", 1.2));
+            masterEQ.highMidGainDb = static_cast<float>(eqXml->getDoubleAttribute("hmG", 0.0));
+            masterEQ.highFreqHz    = static_cast<float>(eqXml->getDoubleAttribute("hF", 6500.0));
+            masterEQ.highIsPeak    = eqXml->getBoolAttribute("hPk", false);
+            masterEQ.highGainDb    = static_cast<float>(eqXml->getDoubleAttribute("hG", 0.0));
+            masterEQ.lpCutoffHz    = static_cast<float>(eqXml->getDoubleAttribute("lpC", 19500.0));
+            masterEQ.lpPole        = juce::jlimit(0, 2, eqXml->getIntAttribute("lpP", 0));
+            masterEQ.lpRes         = static_cast<float>(eqXml->getDoubleAttribute("lpR", 0.707));
+            masterEQ.outputGain    = static_cast<float>(eqXml->getDoubleAttribute("outG", 1.0));
+            masterEqDirty.store(true);
+        }
+
+        if (auto* rXml = xml.getChildByName("Realism"))
+        {
+            realism.fakeRRPitchCents = static_cast<float>(rXml->getDoubleAttribute("rrPitch", 8.0));
+            realism.fakeRRToneAmount = static_cast<float>(rXml->getDoubleAttribute("rrTone", 0.55));
+            realism.humanizeMs       = static_cast<float>(rXml->getDoubleAttribute("humanMs", 5.0));
+            realism.randomVolDb      = static_cast<float>(rXml->getDoubleAttribute("randVol", 1.6));
+            realism.startOffsetMs    = static_cast<float>(rXml->getDoubleAttribute("startMs", 1.5));
+            realism.velToTone        = static_cast<float>(rXml->getDoubleAttribute("velTone", 0.65));
+        }
+
+        if (auto* groupsXml = xml.getChildByName("Groups"))
+        {
+            for (auto* gXml : groupsXml->getChildWithTagNameIterator("Group"))
+            {
+                const int g = gXml->getIntAttribute("idx", -1);
+                if (g < 0 || g >= kTotalGroupBanks) continue;
+                auto& grp = groups[static_cast<size_t>(g)];
+                grp.unloadedFromRam   = gXml->getBoolAttribute("unld", false);
+                grp.mute              = gXml->getBoolAttribute("mute", false);
+                grp.solo              = gXml->getBoolAttribute("solo", false);
+                grp.performMode       = juce::jlimit(0, 5, gXml->getIntAttribute("pMd", 0));
+                grp.performSync       = gXml->getBoolAttribute("pSy", true);
+                grp.performRateIdx    = juce::jlimit(0, 5, gXml->getIntAttribute("pRt", 3));
+                grp.performDepth      = static_cast<float>(gXml->getDoubleAttribute("pDp", 0.65));
+                grp.lowFilterOn       = gXml->getBoolAttribute("lfOn", false);
+                grp.lowFilterMode     = juce::jlimit(0, 3, gXml->getIntAttribute("lfMd", 0));
+                grp.lowFilterFreq     = static_cast<float>(gXml->getDoubleAttribute("lfFr", 120.0));
+                grp.lowFilterGainRes  = static_cast<float>(gXml->getDoubleAttribute("lfGr", 0.0));
+                grp.highFilterOn      = gXml->getBoolAttribute("hfOn", false);
+                grp.highFilterMode    = juce::jlimit(0, 3, gXml->getIntAttribute("hfMd", 1));
+                grp.highFilterFreq    = static_cast<float>(gXml->getDoubleAttribute("hfFr", 12000.0));
+                grp.highFilterGainRes = static_cast<float>(gXml->getDoubleAttribute("hfGr", 0.0));
+                grp.envOn             = gXml->getBoolAttribute("eOn", false);
+                grp.attackMs          = static_cast<float>(gXml->getDoubleAttribute("att", 0.5));
+                grp.releaseMs         = static_cast<float>(gXml->getDoubleAttribute("rel", 650.0));
+                grp.groupPitch        = static_cast<float>(gXml->getDoubleAttribute("pit", 0.0));
+                grp.unityOn           = gXml->getBoolAttribute("uOn", true);
+                grp.unity             = static_cast<float>(gXml->getDoubleAttribute("uni", 0.78));
+                grp.groupVolume       = static_cast<float>(gXml->getDoubleAttribute("vol", 0.85));
+                grp.micClose          = static_cast<float>(gXml->getDoubleAttribute("mC", 1.0));
+                grp.micMid            = static_cast<float>(gXml->getDoubleAttribute("mM", 0.9));
+                grp.micFar            = static_cast<float>(gXml->getDoubleAttribute("mF", 0.75));
+                grp.micRoom           = static_cast<float>(gXml->getDoubleAttribute("mR", 0.65));
+                grp.createNumInstruments = gXml->getIntAttribute("cNum", 4);
+                grp.createUseIndex       = gXml->getIntAttribute("cUse", 0);
+                grp.createPitchIdx       = gXml->getIntAttribute("cPit", 5);
+                grp.createPanMode        = gXml->getIntAttribute("cPan", 0);
+
+                for (auto* sXml : gXml->getChildWithTagNameIterator("Slot"))
+                {
+                    const int s = sXml->getIntAttribute("idx", -1);
+                    if (s < 0 || s >= kNumSlotsPerGroup) continue;
+                    auto& slot = grp.slots[static_cast<size_t>(s)];
+                    slot.locked   = sXml->getBoolAttribute("lck", false);
+                    slot.mute     = sXml->getBoolAttribute("mute", false);
+                    slot.solo     = sXml->getBoolAttribute("solo", false);
+                    slot.volume   = static_cast<float>(sXml->getDoubleAttribute("vol", 0.85));
+                    slot.pan      = static_cast<float>(sXml->getDoubleAttribute("pan", 0.0));
+                    slot.tuneSemi = static_cast<float>(sXml->getDoubleAttribute("tune", 0.0));
+
+                    const juce::String sid = sXml->getStringAttribute("id");
+                    if (sid.isNotEmpty())
+                    {
+                        slot.sampleId = sid;
+                        slot.sampleName = "EMPTY";
+                        slot.categoryTag = "-";
+                        slot.cachedAudio.reset();
+                        for (const auto& e : libraryCatalog)
+                            if (e.uid == sid) { slot.sampleName = e.displayName; slot.categoryTag = e.categoryName; break; }
+                        if (!grp.unloadedFromRam)
+                            samplesToLoad.emplace_back(g, s, sid);
+                    }
+                    else
+                    {
+                        slot.sampleId.clear();
+                        slot.sampleName = "EMPTY";
+                        slot.categoryTag = "-";
+                        slot.cachedAudio.reset();
+                    }
+                }
+            }
+        }
+    }
+
+    for (const auto& req : samplesToLoad)
+    {
+        auto audio = loadSampleAudio(std::get<2>(req));
+        const juce::ScopedLock sl(stateLock);
+        auto& slot = groups[static_cast<size_t>(std::get<0>(req))].slots[static_cast<size_t>(std::get<1>(req))];
+        slot.cachedAudio = audio;
+    }
+
     const juce::ScopedLock sl(stateLock);
-    currentPresetName = xml.getStringAttribute("presetName", "DEFAULT");
-    activePackName    = xml.getStringAttribute("activePackName", "ALL");
-    activeThemeIndex.store(juce::jlimit(0, 9, xml.getIntAttribute("activeTheme", defaultThemeIndex.load())));
-    uiScaleMode.store(juce::jlimit(0, 2, xml.getIntAttribute("uiScale", 1)));
-    driveOn.store(xml.getBoolAttribute("driveOn", true));
-    widthOn.store(xml.getBoolAttribute("widthOn", true));
-    reverbOn.store(xml.getBoolAttribute("reverbOn", true));
-    reverbMode.store(juce::jlimit(0, kNumReverbPresets - 1, xml.getIntAttribute("reverbMode", 0)));
-    globalEnvelopeMode.store(xml.getBoolAttribute("globEnv", false));
-    globalUnityMode.store(xml.getBoolAttribute("globUni", false));
-
-    if (auto* paramsXml = xml.getChildByName(apvts.state.getType().toString()))
-        apvts.replaceState(juce::ValueTree::fromXml(*paramsXml));
-
-    if (auto* eqXml = xml.getChildByName("MasterEQ"))
-    {
-        masterEQ.enabled       = eqXml->getBoolAttribute("en", true);
-        masterEQ.hpCutoffHz    = static_cast<float>(eqXml->getDoubleAttribute("hpC", 24.0));
-        masterEQ.hpPole        = juce::jlimit(0, 2, eqXml->getIntAttribute("hpP", 0));
-        masterEQ.hpRes         = static_cast<float>(eqXml->getDoubleAttribute("hpR", 0.707));
-        masterEQ.lowFreqHz     = static_cast<float>(eqXml->getDoubleAttribute("lF", 90.0));
-        masterEQ.lowIsPeak     = eqXml->getBoolAttribute("lPk", false);
-        masterEQ.lowGainDb     = static_cast<float>(eqXml->getDoubleAttribute("lG", 0.0));
-        masterEQ.lowMidFreqHz  = static_cast<float>(eqXml->getDoubleAttribute("lmF", 480.0));
-        masterEQ.lowMidQ       = static_cast<float>(eqXml->getDoubleAttribute("lmQ", 1.1));
-        masterEQ.lowMidGainDb  = static_cast<float>(eqXml->getDoubleAttribute("lmG", 0.0));
-        masterEQ.highMidFreqHz = static_cast<float>(eqXml->getDoubleAttribute("hmF", 2400.0));
-        masterEQ.highMidQ      = static_cast<float>(eqXml->getDoubleAttribute("hmQ", 1.2));
-        masterEQ.highMidGainDb = static_cast<float>(eqXml->getDoubleAttribute("hmG", 0.0));
-        masterEQ.highFreqHz    = static_cast<float>(eqXml->getDoubleAttribute("hF", 6500.0));
-        masterEQ.highIsPeak    = eqXml->getBoolAttribute("hPk", false);
-        masterEQ.highGainDb    = static_cast<float>(eqXml->getDoubleAttribute("hG", 0.0));
-        masterEQ.lpCutoffHz    = static_cast<float>(eqXml->getDoubleAttribute("lpC", 19500.0));
-        masterEQ.lpPole        = juce::jlimit(0, 2, eqXml->getIntAttribute("lpP", 0));
-        masterEQ.lpRes         = static_cast<float>(eqXml->getDoubleAttribute("lpR", 0.707));
-        masterEQ.outputGain    = static_cast<float>(eqXml->getDoubleAttribute("outG", 1.0));
-        masterEqDirty.store(true);
-    }
-
-    if (auto* rXml = xml.getChildByName("Realism"))
-    {
-        realism.fakeRRPitchCents = static_cast<float>(rXml->getDoubleAttribute("rrPitch", 8.0));
-        realism.fakeRRToneAmount = static_cast<float>(rXml->getDoubleAttribute("rrTone", 0.55));
-        realism.humanizeMs       = static_cast<float>(rXml->getDoubleAttribute("humanMs", 5.0));
-        realism.randomVolDb      = static_cast<float>(rXml->getDoubleAttribute("randVol", 1.6));
-        realism.startOffsetMs    = static_cast<float>(rXml->getDoubleAttribute("startMs", 1.5));
-        realism.velToTone        = static_cast<float>(rXml->getDoubleAttribute("velTone", 0.65));
-    }
-
-    if (auto* groupsXml = xml.getChildByName("Groups"))
-    {
-        for (auto* gXml : groupsXml->getChildWithTagNameIterator("Group"))
-        {
-            const int g = gXml->getIntAttribute("idx", -1);
-            if (g < 0 || g >= kTotalGroupBanks) continue;
-            auto& grp = groups[static_cast<size_t>(g)];
-            grp.unloadedFromRam   = gXml->getBoolAttribute("unld", false);
-            grp.mute              = gXml->getBoolAttribute("mute", false);
-            grp.solo              = gXml->getBoolAttribute("solo", false);
-            grp.lowFilterOn       = gXml->getBoolAttribute("lfOn", false);
-            grp.lowFilterMode     = juce::jlimit(0, 3, gXml->getIntAttribute("lfMd", 0));
-            grp.lowFilterFreq     = static_cast<float>(gXml->getDoubleAttribute("lfFr", 120.0));
-            grp.lowFilterGainRes  = static_cast<float>(gXml->getDoubleAttribute("lfGr", 0.0));
-            grp.highFilterOn      = gXml->getBoolAttribute("hfOn", false);
-            grp.highFilterMode    = juce::jlimit(0, 3, gXml->getIntAttribute("hfMd", 1));
-            grp.highFilterFreq    = static_cast<float>(gXml->getDoubleAttribute("hfFr", 12000.0));
-            grp.highFilterGainRes = static_cast<float>(gXml->getDoubleAttribute("hfGr", 0.0));
-            grp.envOn             = gXml->getBoolAttribute("eOn", false);
-            grp.attackMs          = static_cast<float>(gXml->getDoubleAttribute("att", 0.5));
-            grp.releaseMs         = static_cast<float>(gXml->getDoubleAttribute("rel", 650.0));
-            grp.groupPitch        = static_cast<float>(gXml->getDoubleAttribute("pit", 0.0));
-            grp.unityOn           = gXml->getBoolAttribute("uOn", true);
-            grp.unity             = static_cast<float>(gXml->getDoubleAttribute("uni", 0.78));
-            grp.groupVolume       = static_cast<float>(gXml->getDoubleAttribute("vol", 0.85));
-            grp.micClose          = static_cast<float>(gXml->getDoubleAttribute("mC", 1.0));
-            grp.micMid            = static_cast<float>(gXml->getDoubleAttribute("mM", 0.9));
-            grp.micFar            = static_cast<float>(gXml->getDoubleAttribute("mF", 0.75));
-            grp.micRoom           = static_cast<float>(gXml->getDoubleAttribute("mR", 0.65));
-            grp.createNumInstruments = gXml->getIntAttribute("cNum", 4);
-            grp.createUseIndex       = gXml->getIntAttribute("cUse", 0);
-            grp.createPitchIdx       = gXml->getIntAttribute("cPit", 5);
-            grp.createPanMode        = gXml->getIntAttribute("cPan", 0);
-
-            for (auto* sXml : gXml->getChildWithTagNameIterator("Slot"))
-            {
-                const int s = sXml->getIntAttribute("idx", -1);
-                if (s < 0 || s >= kNumSlotsPerGroup) continue;
-                auto& slot = grp.slots[static_cast<size_t>(s)];
-                slot.locked   = sXml->getBoolAttribute("lck", false);
-                slot.mute     = sXml->getBoolAttribute("mute", false);
-                slot.solo     = sXml->getBoolAttribute("solo", false);
-                slot.volume   = static_cast<float>(sXml->getDoubleAttribute("vol", 0.85));
-                slot.pan      = static_cast<float>(sXml->getDoubleAttribute("pan", 0.0));
-                slot.tuneSemi = static_cast<float>(sXml->getDoubleAttribute("tune", 0.0));
-
-                const juce::String sid = sXml->getStringAttribute("id");
-                if (sid.isNotEmpty())
-                {
-                    slot.sampleId = sid;
-                    slot.sampleName = juce::File(sid).getFileNameWithoutExtension();
-                    slot.cachedAudio = grp.unloadedFromRam ? nullptr : getOrLoadSample(sid);
-                    slot.categoryTag = "-";
-                    for (const auto& e : libraryCatalog)
-                        if (e.id == sid) { slot.categoryIndex = e.categoryIndex; slot.categoryTag = e.categoryLabel; break; }
-                }
-                else
-                {
-                    slot.sampleId.clear();
-                    slot.sampleName = "EMPTY";
-                    slot.categoryTag = "-";
-                    slot.cachedAudio.reset();
-                }
-            }
-        }
-    }
-    purgeUnusedSamplesFromRam();
-}
-
-void EnsembleXAudioProcessor::savePackConfigToDisk()
-{
-    auto cfgFile = getActiveDataFolder().getChildFile("packs_v103.xml");
-    juce::XmlElement xml("EnsembleXPacks");
-    xml.setAttribute("version", "1.0.3");
-
-    for (const auto& pk : userPacks)
-    {
-        auto* pXml = xml.createNewChildElement("Pack");
-        pXml->setAttribute("name", pk.name);
-        for (int c = 0; c < kNumPackCategories; ++c)
-        {
-            auto* cXml = pXml->createNewChildElement("Cat");
-            cXml->setAttribute("idx", c);
-            cXml->setAttribute("label", pk.categoryNames[static_cast<size_t>(c)]);
-            for (const auto& f : pk.categoryFiles[static_cast<size_t>(c)])
-            {
-                auto* fXml = cXml->createNewChildElement("File");
-                fXml->setAttribute("path", f.getFullPathName());
-            }
-        }
-    }
-    xml.writeTo(cfgFile);
-}
-
-void EnsembleXAudioProcessor::loadPackConfigFromDisk()
-{
-    auto cfgFile = getActiveDataFolder().getChildFile("packs_v103.xml");
-    if (!cfgFile.existsAsFile()) return;
-    if (auto xml = juce::XmlDocument::parse(cfgFile))
-    {
-        userPacks.clear();
-        for (auto* pXml : xml->getChildWithTagNameIterator("Pack"))
-        {
-            UserPack pk;
-            pk.name = pXml->getStringAttribute("name");
-            pk.categoryNames = getDefaultCategoryNames();
-            for (auto* cXml : pXml->getChildWithTagNameIterator("Cat"))
-            {
-                const int c = cXml->getIntAttribute("idx", -1);
-                if (c < 0 || c >= kNumPackCategories) continue;
-                const auto lbl = cXml->getStringAttribute("label");
-                if (lbl.isNotEmpty()) pk.categoryNames[static_cast<size_t>(c)] = lbl;
-                for (auto* fXml : cXml->getChildWithTagNameIterator("File"))
-                {
-                    juce::File f(fXml->getStringAttribute("path"));
-                    if (f.existsAsFile())
-                        pk.categoryFiles[static_cast<size_t>(c)].push_back(f);
-                }
-            }
-            if (pk.name.isNotEmpty())
-                userPacks.push_back(pk);
-        }
-    }
+    purgeUnusedSamplesFromRamLocked();
 }
 
 void EnsembleXAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
-    std::unique_ptr<juce::XmlElement> xml(createStateXml());
+    const juce::ScopedLock sl(stateLock);
+    std::unique_ptr<juce::XmlElement> xml(createStateXmlLocked());
     if (xml != nullptr)
         copyXmlToBinary(*xml, destData);
 }
@@ -1747,7 +2493,7 @@ void EnsembleXAudioProcessor::setStateInformation(const void* data, int sizeInBy
 {
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
     if (xml != nullptr)
-        applyStateXml(*xml);
+        applyStateXml(*xml, true);
 }
 
 juce::AudioProcessorEditor* EnsembleXAudioProcessor::createEditor()
